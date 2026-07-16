@@ -274,12 +274,17 @@ class RefreshTests(unittest.TestCase):
                 text=True,
                 env=env,
             )
+            child_pid_text = ""
             for _ in range(200):
-                if child_pid_file.exists():
+                try:
+                    child_pid_text = child_pid_file.read_text(encoding="ascii").strip()
+                except FileNotFoundError:
+                    pass
+                if child_pid_text:
                     break
                 time.sleep(0.01)
-            self.assertTrue(child_pid_file.exists())
-            child_pid = int(child_pid_file.read_text(encoding="ascii"))
+            self.assertTrue(child_pid_text)
+            child_pid = int(child_pid_text)
             process.send_signal(signal.SIGTERM)
             stdout, stderr = process.communicate(timeout=5)
             self.assertNotEqual(process.returncode, 0)

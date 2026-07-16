@@ -2,13 +2,21 @@
 
 RunCat NeoへCodex CLIの利用状況を表示するための、macOS向けStopフックおよびlaunchd定期更新実装です。Stopフックは操作直後に全項目を更新し、LaunchAgentはCodexを操作していない間も10分ごとにAccountUsageだけを更新します。
 
+これは非公式プロジェクトであり、OpenAI、Codex、RunCat Neoの公式プロジェクトではありません。Codex CLI `v0.144.5`で動作確認していますが、app-serverやトランスクリプトの内部形式変更により動作しなくなる可能性があります。利用は自己責任でお願いします。
+
 表示する主な情報は次のとおりです。
 
 - `Model`: Codex Stopフックの入力に含まれるモデル名
-- `Context`: Stopフックから渡されたトランスクリプト末尾の`token_count`イベントから算出したコンテキスト使用率
+- `Context`: Stopフックから渡されたトランスクリプト末尾の`token_count`イベントから算出したコンテキスト使用率。トランスクリプト由来のため、`/status`と完全一致しない場合があります
 - `7d`: `codex app-server`の`account/rateLimits/read`から取得したCodex週次枠の残量。使用量ではなく残量を表示します
 - `Reset`: 週次枠のリセット日時（JST）
 - `Source`: `app-server`または`transcript fallback`の取得元
+
+## ドキュメント
+
+- [MIT License](LICENSE)
+- [コントリビューションガイド](CONTRIBUTING.md)
+- [セキュリティポリシー](SECURITY.md)
 
 ## ファイル構成
 
@@ -27,8 +35,11 @@ RunCat NeoへCodex CLIの利用状況を表示するための、macOS向けStop�
 - `tests/test-install-scripts.sh`: 空白を含む一時HOMEを使った配置スクリプト統合テスト
 - `tests/test-launchd-scripts.sh`: plistテンプレート、生成lint、dry-run非変更の統合テスト
 - `AGENTS.md`: このworkspaceで作業するエージェント向けの言語指定
+- `LICENSE`: MIT License
+- `CONTRIBUTING.md`: 開発・テスト・機密情報の取り扱い
+- `SECURITY.md`: 脆弱性報告時の注意事項
 
-このworkspaceを実装の正本とします。`~/.codex`配下のファイルは実行用コピーであり、Git管理しません。
+このworkspaceを実装の正本とします。`$HOME/.codex`配下のファイルは実行用コピーであり、Git管理しません。
 
 ## 必要環境
 
@@ -41,7 +52,7 @@ Python標準ライブラリだけを使用します。
 
 ## 設計と安全性
 
-この実装は認証トークンや`~/.codex/auth.json`を直接読みません。ログイン済みCodex CLIのapp-serverを公式のstdioインターフェースで起動し、必要な利用率だけを取り出します。app-serverのstderr、認証情報、AccountUsageの生payloadはRunCat JSONやログへ出力しません。
+この実装は認証トークンや`$HOME/.codex/auth.json`を直接読みません。ログイン済みCodex CLIのapp-serverをstdioで起動し、必要な利用率だけを取り出します。app-serverのstderr、認証情報、AccountUsageの生payloadはRunCat JSONやログへ出力せず、AccountUsageのpayloadを外部サービスへ送信しません。
 
 主な保護機構は次のとおりです。
 
@@ -116,7 +127,7 @@ PYTHONWARNINGS=error::ResourceWarning \
 
 ## インストールと更新
 
-workspaceが常に実装の正本です。`install.sh`はworkspace側の構文チェックと全Pythonテストを先に実行し、成功した場合だけ`~/.codex`の実行コピーを更新します。
+workspaceが常に実装の正本です。`install.sh`はworkspace側の構文チェックと全Pythonテストを先に実行し、成功した場合だけ`$HOME/.codex`の実行コピーを更新します。
 
 ```sh
 ./scripts/install.sh
@@ -125,7 +136,7 @@ workspaceが常に実装の正本です。`install.sh`はworkspace側の構文�
 既存の実行コピーは、更新前に次の形式でバックアップされます。
 
 ```text
-~/.codex/backups/runcat-codex-usage/YYYYmmdd-HHMMSS/
+$HOME/.codex/backups/runcat-codex-usage/YYYYmmdd-HHMMSS/
 ```
 
 `runcat-account-usage.py`、`runcat-hook.py`、`runcat-refresh.py`は`0700`で配置されます。同じディレクトリ内の一時ファイルを経由して置換し、配置後にworkspaceとのSHA-256一致を確認します。同じ内容・権限での再実行は安全に終了します。通常の`install.sh`はLaunchAgentの登録やlaunchctl操作を行いません。
@@ -146,7 +157,7 @@ workspaceが常に実装の正本です。`install.sh`はworkspace側の構文�
         "hooks": [
           {
             "type": "command",
-            "command": "~/.codex/runcat-hook.py",
+            "command": "$HOME/.codex/runcat-hook.py",
             "timeout": 5
           }
         ]
@@ -156,7 +167,7 @@ workspaceが常に実装の正本です。`install.sh`はworkspace側の構文�
 }
 ```
 
-RunCat Neoには、デフォルト出力先の`~/.codex/runcat-usage.json`をカスタムメトリクスとして指定します。
+RunCat Neoには、デフォルト出力先の`$HOME/.codex/runcat-usage.json`をカスタムメトリクスとして指定します。
 
 ## 実運用検証
 
@@ -185,11 +196,11 @@ LaunchAgentの未登録は通常の`verify.sh`ではエラーにしません。
 次の設定が生成されます。
 
 - Label: `com.mtkanedigikital.runcat-codex-usage`
-- 配置先: `~/Library/LaunchAgents/com.mtkanedigikital.runcat-codex-usage.plist`
+- 配置先: `$HOME/Library/LaunchAgents/com.mtkanedigikital.runcat-codex-usage.plist`
 - `RunAtLoad=true`
 - `StartInterval=600`
 - Python: `/usr/bin/python3`
-- refresh: `~/.codex/runcat-refresh.py`の絶対パス
+- refresh: `$HOME/.codex/runcat-refresh.py`の絶対パス
 - Codex CLI: インストール時に検出した`codex`の絶対パス
 - stdout/stderr: `/dev/null`
 
@@ -264,4 +275,4 @@ install -m 700 \
 
 Codex app-serverとトランスクリプト形式は将来変更される可能性があります。Codex CLI更新後は、生成schema、`account/rateLimits/read`のresponse、Stopフック入力、全テストを再検証してください。取得不能時は、既存の正常な高品質JSONを保持する設計です。
 
-LaunchAgentはログイン中ユーザーのGUIドメインで動作します。ログアウト中やMacのスリープ中には10分間隔どおりに実行されない場合があります。Codex CLIやapp-serverの形式変更後は、Stopフックと定期refreshの両方を再検証してください。LICENSEは作成していません。
+LaunchAgentはログイン中ユーザーのGUIドメインで動作します。ログアウト中やMacのスリープ中には10分間隔どおりに実行されない場合があります。Codex CLIやapp-serverの形式変更後は、Stopフックと定期refreshの両方を再検証してください。
