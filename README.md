@@ -15,6 +15,10 @@ RunCat NeoへCodex CLIの利用状況を表示するための、macOS向けStop�
 - `runcat-account-usage.py`: Codex app-serverをJSON-RPC/JSONLで起動し、`account/rateLimits/read`からCodexの7日枠だけを選択するhelper
 - `runcat-hook.py`: Stopフック入力とトランスクリプトを読み、RunCat Neo用JSONを安全に更新するhook本体
 - `test_runcat_usage.py`: 正常系、timeout、プロセス回収、FIFO、巨大トランスクリプト、並列更新、symlink、JSON-RPC検証などのテスト
+- `scripts/install.sh`: テスト、既存ファイルのバックアップ、原子的なインストール、配置後検証
+- `scripts/verify.sh`: 実装、実行コピー、hooks、RunCat JSON、残存プロセスのread-only検証
+- `scripts/uninstall.sh`: 実行コピーのバックアップと削除。明示指定時のみRunCatデータも削除
+- `tests/test-install-scripts.sh`: 空白を含む一時HOMEを使った配置スクリプト統合テスト
 - `AGENTS.md`: このworkspaceで作業するエージェント向けの言語指定
 
 このworkspaceを実装の正本とします。`~/.codex`配下のファイルは実行用コピーであり、Git管理しません。
@@ -89,16 +93,37 @@ PYTHONWARNINGS=error::ResourceWarning \
   /usr/bin/python3 -m unittest -v test_runcat_usage.py
 ```
 
-## 手動インストール
-
-workspaceの検証済みファイルを`~/.codex`へコピーし、実行権限を設定します。
+配置スクリプトの統合テストも実行します。`verify.sh`がプロセス一覧を確認するため、実行環境によっては`ps`の許可が必要です。
 
 ```sh
-install -m 700 runcat-account-usage.py ~/.codex/runcat-account-usage.py
-install -m 700 runcat-hook.py ~/.codex/runcat-hook.py
+/bin/bash -n scripts/install.sh scripts/verify.sh scripts/uninstall.sh \
+  tests/test-install-scripts.sh
+/bin/bash tests/test-install-scripts.sh
 ```
 
-`~/.codex/hooks.json`へStopフックを設定します。
+## インストールと更新
+
+workspaceが常に実装の正本です。`install.sh`はworkspace側の構文チェックと全Pythonテストを先に実行し、成功した場合だけ`~/.codex`の実行コピーを更新します。
+
+```sh
+./scripts/install.sh
+```
+
+既存の実行コピーは、更新前に次の形式でバックアップされます。
+
+```text
+~/.codex/backups/runcat-codex-usage/YYYYmmdd-HHMMSS/
+```
+
+配置ファイルは`0700`で作成されます。同じディレクトリ内の一時ファイルを経由して置換し、配置後にworkspaceとのSHA-256一致を確認します。同じ内容・権限での再実行は安全に終了します。
+
+変更予定だけを確認する場合は`--dry-run`を使います。事前テストとhooks検証はdry-runでも実行されます。
+
+```sh
+./scripts/install.sh --dry-run
+```
+
+`hooks.json`は自動変更しません。次のStopフックが存在しない場合、`install.sh`は設定例を表示し、実行コピーを変更せず終了します。
 
 ```json
 {
@@ -108,7 +133,7 @@ install -m 700 runcat-hook.py ~/.codex/runcat-hook.py
         "hooks": [
           {
             "type": "command",
-            "command": "/Users/your-name/.codex/runcat-hook.py",
+            "command": "~/.codex/runcat-hook.py",
             "timeout": 5
           }
         ]
@@ -120,8 +145,61 @@ install -m 700 runcat-hook.py ~/.codex/runcat-hook.py
 
 RunCat Neoには、デフォルト出力先の`~/.codex/runcat-usage.json`をカスタムメトリクスとして指定します。
 
+## 実運用検証
+
+```sh
+./scripts/verify.sh
+```
+
+`verify.sh`はread-onlyで次を確認し、認証情報やJSON全体は表示しません。
+
+- workspaceと実行コピーのSHA-256一致
+- 実行コピーの`0700`権限
+- Stopフックのcommandと5秒timeout
+- RunCat JSONの構文、`producerVersion=2`、品質、表示値、更新日時
+- app-server、helper、hookの残存プロセスがないこと
+
+## アンインストール
+
+実行コピーだけをバックアップして削除します。workspace、`hooks.json`、RunCat JSON、ログは保持されます。
+
+```sh
+./scripts/uninstall.sh
+```
+
+RunCat JSON、lock、account helperログも削除する場合だけ`--purge-data`を明示します。
+
+```sh
+./scripts/uninstall.sh --purge-data
+```
+
+削除予定だけを確認する場合は次のように実行します。
+
+```sh
+./scripts/uninstall.sh --dry-run
+./scripts/uninstall.sh --dry-run --purge-data
+```
+
+## バックアップからの復旧
+
+各スクリプトが表示したtimestampのバックアップを指定し、実行コピーを戻します。`CODEX_HOME`を設定していない通常環境では、先に次を設定します。
+
+```sh
+CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"
+BACKUP_TIMESTAMP="YYYYmmdd-HHMMSS"
+
+install -m 700 \
+  "$CODEX_HOME/backups/runcat-codex-usage/$BACKUP_TIMESTAMP/runcat-account-usage.py" \
+  "$CODEX_HOME/runcat-account-usage.py"
+install -m 700 \
+  "$CODEX_HOME/backups/runcat-codex-usage/$BACKUP_TIMESTAMP/runcat-hook.py" \
+  "$CODEX_HOME/runcat-hook.py"
+```
+
+`--purge-data`のバックアップからJSONやログを戻す場合は、元の相対位置へ`cp -p`で戻してください。スクリプトが失敗した場合は表示されたバックアップを使い、復旧後に`./scripts/verify.sh`を実行します。
+
 ## 互換性上の注意
 
 Codex app-serverとトランスクリプト形式は将来変更される可能性があります。Codex CLI更新後は、生成schema、`account/rateLimits/read`のresponse、Stopフック入力、全テストを再検証してください。取得不能時は、既存の正常な高品質JSONを保持する設計です。
 
-launchdによる自動配置・監視は未実装です。LICENSEも今回は作成していません。
+launchdによる自動配置・監視は次段階であり、現在は未実装です。plist作成、`bootstrap`、`kickstart`はこのプロジェクトではまだ行いません。LICENSEも今回は作成していません。
