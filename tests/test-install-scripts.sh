@@ -35,13 +35,17 @@ mkdir -m 700 -p -- "$FAKE_CODEX_HOME/logs"
 write_hooks "$FAKE_CODEX_HOME/hooks.json" "$FAKE_CODEX_HOME/runcat-hook.py"
 printf 'old account\n' >"$FAKE_CODEX_HOME/runcat-account-usage.py"
 printf 'old hook\n' >"$FAKE_CODEX_HOME/runcat-hook.py"
-chmod 700 "$FAKE_CODEX_HOME/runcat-account-usage.py" "$FAKE_CODEX_HOME/runcat-hook.py"
+printf 'old refresh\n' >"$FAKE_CODEX_HOME/runcat-refresh.py"
+chmod 700 "$FAKE_CODEX_HOME/runcat-account-usage.py" \
+  "$FAKE_CODEX_HOME/runcat-hook.py" "$FAKE_CODEX_HOME/runcat-refresh.py"
 
 HOME="$FAKE_HOME" CODEX_HOME="$FAKE_CODEX_HOME" "$ROOT_DIR/scripts/install.sh"
 [ "$(sha256_file "$ROOT_DIR/runcat-account-usage.py")" = "$(sha256_file "$FAKE_CODEX_HOME/runcat-account-usage.py")" ] || fail "account SHA mismatch"
 [ "$(sha256_file "$ROOT_DIR/runcat-hook.py")" = "$(sha256_file "$FAKE_CODEX_HOME/runcat-hook.py")" ] || fail "hook SHA mismatch"
+[ "$(sha256_file "$ROOT_DIR/runcat-refresh.py")" = "$(sha256_file "$FAKE_CODEX_HOME/runcat-refresh.py")" ] || fail "refresh SHA mismatch"
 [ "$(mode_of "$FAKE_CODEX_HOME/runcat-account-usage.py")" = "700" ] || fail "account mode mismatch"
 [ "$(mode_of "$FAKE_CODEX_HOME/runcat-hook.py")" = "700" ] || fail "hook mode mismatch"
+[ "$(mode_of "$FAKE_CODEX_HOME/runcat-refresh.py")" = "700" ] || fail "refresh mode mismatch"
 BACKUP_COUNT=$(find "$FAKE_CODEX_HOME/backups/runcat-codex-usage" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')
 [ "$BACKUP_COUNT" -eq 1 ] || fail "initial backup missing"
 
@@ -50,8 +54,10 @@ BACKUP_COUNT_AFTER=$(find "$FAKE_CODEX_HOME/backups/runcat-codex-usage" -mindept
 [ "$BACKUP_COUNT_AFTER" -eq "$BACKUP_COUNT" ] || fail "idempotent reinstall created backup"
 
 chmod 600 "$FAKE_CODEX_HOME/runcat-hook.py"
+chmod 600 "$FAKE_CODEX_HOME/runcat-refresh.py"
 HOME="$FAKE_HOME" CODEX_HOME="$FAKE_CODEX_HOME" "$ROOT_DIR/scripts/install.sh"
 [ "$(mode_of "$FAKE_CODEX_HOME/runcat-hook.py")" = "700" ] || fail "install did not repair hook mode"
+[ "$(mode_of "$FAKE_CODEX_HOME/runcat-refresh.py")" = "700" ] || fail "install did not repair refresh mode"
 
 cat >"$FAKE_CODEX_HOME/runcat-usage.json" <<'JSON'
 {"title":"Codex","producer":"runcat-codex-usage","producerVersion":2,"dataQuality":"app-server","metricsBarValue":"7d 80%","lastUpdatedDate":"2026-01-01T00:00:00Z"}
@@ -70,6 +76,7 @@ HOOKS_BEFORE=$(sha256_file "$FAKE_CODEX_HOME/hooks.json")
 HOME="$FAKE_HOME" CODEX_HOME="$FAKE_CODEX_HOME" "$ROOT_DIR/scripts/uninstall.sh"
 [ ! -e "$FAKE_CODEX_HOME/runcat-account-usage.py" ] || fail "account helper was not removed"
 [ ! -e "$FAKE_CODEX_HOME/runcat-hook.py" ] || fail "hook was not removed"
+[ ! -e "$FAKE_CODEX_HOME/runcat-refresh.py" ] || fail "refresh was not removed"
 [ -f "$FAKE_CODEX_HOME/runcat-usage.json" ] || fail "usage JSON was not retained"
 [ -f "$FAKE_CODEX_HOME/logs/runcat-account-usage.log" ] || fail "log was not retained"
 [ "$HOOKS_BEFORE" = "$(sha256_file "$FAKE_CODEX_HOME/hooks.json")" ] || fail "hooks changed during uninstall"
@@ -78,6 +85,7 @@ HOME="$FAKE_HOME" CODEX_HOME="$FAKE_CODEX_HOME" "$ROOT_DIR/scripts/install.sh"
 HOME="$FAKE_HOME" CODEX_HOME="$FAKE_CODEX_HOME" "$ROOT_DIR/scripts/uninstall.sh" --purge-data
 [ ! -e "$FAKE_CODEX_HOME/runcat-account-usage.py" ] || fail "account helper remained after purge"
 [ ! -e "$FAKE_CODEX_HOME/runcat-hook.py" ] || fail "hook remained after purge"
+[ ! -e "$FAKE_CODEX_HOME/runcat-refresh.py" ] || fail "refresh remained after purge"
 [ ! -e "$FAKE_CODEX_HOME/runcat-usage.json" ] || fail "usage JSON remained after purge"
 [ ! -e "$FAKE_CODEX_HOME/runcat-usage.json.lock" ] || fail "lock remained after purge"
 [ ! -e "$FAKE_CODEX_HOME/logs/runcat-account-usage.log" ] || fail "log remained after purge"
@@ -103,6 +111,7 @@ write_hooks "$DRY_CODEX_HOME/hooks.json" "$DRY_CODEX_HOME/runcat-hook.py"
 HOME="$DRY_HOME" CODEX_HOME="$DRY_CODEX_HOME" "$ROOT_DIR/scripts/install.sh" --dry-run
 [ ! -e "$DRY_CODEX_HOME/runcat-account-usage.py" ] || fail "dry-run installed account helper"
 [ ! -e "$DRY_CODEX_HOME/runcat-hook.py" ] || fail "dry-run installed hook"
+[ ! -e "$DRY_CODEX_HOME/runcat-refresh.py" ] || fail "dry-run installed refresh"
 [ ! -d "$DRY_CODEX_HOME/backups" ] || fail "dry-run created backups"
 
 SYMLINK_HOME="$TEST_ROOT/symlink home"
@@ -123,6 +132,8 @@ mkdir -p -- "$FAIL_ROOT/scripts"
 cp -- "$ROOT_DIR/scripts/install.sh" "$FAIL_ROOT/scripts/install.sh"
 cp -- "$ROOT_DIR/runcat-account-usage.py" "$FAIL_ROOT/runcat-account-usage.py"
 cp -- "$ROOT_DIR/runcat-hook.py" "$FAIL_ROOT/runcat-hook.py"
+cp -- "$ROOT_DIR/runcat-refresh.py" "$FAIL_ROOT/runcat-refresh.py"
+cp -- "$ROOT_DIR/test_runcat_refresh.py" "$FAIL_ROOT/test_runcat_refresh.py"
 cat >"$FAIL_ROOT/test_runcat_usage.py" <<'PY'
 import unittest
 
@@ -137,14 +148,18 @@ mkdir -m 700 -p -- "$FAIL_CODEX_HOME"
 write_hooks "$FAIL_CODEX_HOME/hooks.json" "$FAIL_CODEX_HOME/runcat-hook.py"
 printf 'unchanged account\n' >"$FAIL_CODEX_HOME/runcat-account-usage.py"
 printf 'unchanged hook\n' >"$FAIL_CODEX_HOME/runcat-hook.py"
-chmod 700 "$FAIL_CODEX_HOME/runcat-account-usage.py" "$FAIL_CODEX_HOME/runcat-hook.py"
+printf 'unchanged refresh\n' >"$FAIL_CODEX_HOME/runcat-refresh.py"
+chmod 700 "$FAIL_CODEX_HOME/runcat-account-usage.py" \
+  "$FAIL_CODEX_HOME/runcat-hook.py" "$FAIL_CODEX_HOME/runcat-refresh.py"
 ACCOUNT_BEFORE=$(sha256_file "$FAIL_CODEX_HOME/runcat-account-usage.py")
 HOOK_BEFORE=$(sha256_file "$FAIL_CODEX_HOME/runcat-hook.py")
+REFRESH_BEFORE=$(sha256_file "$FAIL_CODEX_HOME/runcat-refresh.py")
 if HOME="$FAIL_HOME" CODEX_HOME="$FAIL_CODEX_HOME" "$FAIL_ROOT/scripts/install.sh"; then
   fail "install succeeded despite failing tests"
 fi
 [ "$ACCOUNT_BEFORE" = "$(sha256_file "$FAIL_CODEX_HOME/runcat-account-usage.py")" ] || fail "account target changed after test failure"
 [ "$HOOK_BEFORE" = "$(sha256_file "$FAIL_CODEX_HOME/runcat-hook.py")" ] || fail "hook target changed after test failure"
+[ "$REFRESH_BEFORE" = "$(sha256_file "$FAIL_CODEX_HOME/runcat-refresh.py")" ] || fail "refresh target changed after test failure"
 [ ! -d "$FAIL_CODEX_HOME/backups" ] || fail "backup created before tests passed"
 
 echo "script integration tests: OK"

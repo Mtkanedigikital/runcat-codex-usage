@@ -29,8 +29,12 @@ done
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 ROOT_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd -P)
 CODEX_HOME=${CODEX_HOME:-"${HOME:?HOME is required}/.codex"}
+LABEL=com.mtkanedigikital.runcat-codex-usage
+DOMAIN="gui/$(id -u)"
 ACCOUNT_TARGET="$CODEX_HOME/runcat-account-usage.py"
 HOOK_TARGET="$CODEX_HOME/runcat-hook.py"
+REFRESH_TARGET="$CODEX_HOME/runcat-refresh.py"
+LAUNCH_AGENT_PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 USAGE_TARGET="$CODEX_HOME/runcat-usage.json"
 LOCK_TARGET="$CODEX_HOME/runcat-usage.json.lock"
 LOGS_DIR="$CODEX_HOME/logs"
@@ -71,8 +75,16 @@ ensure_backup_directory() {
 validate_owned_directory "$CODEX_HOME"
 validate_regular_file_if_present "$ACCOUNT_TARGET"
 validate_regular_file_if_present "$HOOK_TARGET"
+validate_regular_file_if_present "$REFRESH_TARGET"
 
-TARGETS=("$ACCOUNT_TARGET" "$HOOK_TARGET")
+if [ -e "$LAUNCH_AGENT_PLIST" ] || [ -L "$LAUNCH_AGENT_PLIST" ]; then
+  fail "LaunchAgent plist is still installed; run scripts/uninstall-launchd.sh first"
+fi
+if /bin/launchctl print "$DOMAIN/$LABEL" 2>/dev/null | grep -F -- "$REFRESH_TARGET" >/dev/null; then
+  fail "LaunchAgent is still registered; run scripts/uninstall-launchd.sh first"
+fi
+
+TARGETS=("$ACCOUNT_TARGET" "$HOOK_TARGET" "$REFRESH_TARGET")
 if [ "$PURGE_DATA" -eq 1 ]; then
   validate_regular_file_if_present "$USAGE_TARGET"
   validate_regular_file_if_present "$LOCK_TARGET"

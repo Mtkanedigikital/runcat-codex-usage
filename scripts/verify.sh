@@ -30,10 +30,13 @@ CODEX_HOME=${CODEX_HOME:-"${HOME:?HOME is required}/.codex"}
 PYTHON_BIN=${PYTHON_BIN:-python3}
 ACCOUNT_NAME=runcat-account-usage.py
 HOOK_NAME=runcat-hook.py
+REFRESH_NAME=runcat-refresh.py
 ACCOUNT_SOURCE="$ROOT_DIR/$ACCOUNT_NAME"
 HOOK_SOURCE="$ROOT_DIR/$HOOK_NAME"
+REFRESH_SOURCE="$ROOT_DIR/$REFRESH_NAME"
 ACCOUNT_TARGET="$CODEX_HOME/$ACCOUNT_NAME"
 HOOK_TARGET="$CODEX_HOME/$HOOK_NAME"
+REFRESH_TARGET="$CODEX_HOME/$REFRESH_NAME"
 HOOKS_FILE="$CODEX_HOME/hooks.json"
 USAGE_FILE="$CODEX_HOME/runcat-usage.json"
 
@@ -73,8 +76,10 @@ validate_regular_file() {
 validate_owned_directory "$CODEX_HOME"
 validate_regular_file "$ACCOUNT_SOURCE"
 validate_regular_file "$HOOK_SOURCE"
+validate_regular_file "$REFRESH_SOURCE"
 validate_regular_file "$ACCOUNT_TARGET"
 validate_regular_file "$HOOK_TARGET"
+validate_regular_file "$REFRESH_TARGET"
 validate_regular_file "$HOOKS_FILE"
 validate_regular_file "$USAGE_FILE"
 
@@ -82,8 +87,11 @@ validate_regular_file "$USAGE_FILE"
   || fail "account helper SHA-256 mismatch"
 [ "$(sha256_file "$HOOK_SOURCE")" = "$(sha256_file "$HOOK_TARGET")" ] \
   || fail "hook SHA-256 mismatch"
+[ "$(sha256_file "$REFRESH_SOURCE")" = "$(sha256_file "$REFRESH_TARGET")" ] \
+  || fail "refresh SHA-256 mismatch"
 [ "$(stat_mode "$ACCOUNT_TARGET")" = "700" ] || fail "account helper mode must be 0700"
 [ "$(stat_mode "$HOOK_TARGET")" = "700" ] || fail "hook mode must be 0700"
+[ "$(stat_mode "$REFRESH_TARGET")" = "700" ] || fail "refresh mode must be 0700"
 
 "$PYTHON_BIN" - "$HOOKS_FILE" "$HOOK_TARGET" <<'PY'
 import json
@@ -152,15 +160,20 @@ print("metricsBarValue=" + document["metricsBarValue"])
 print("lastUpdatedDate=" + document["lastUpdatedDate"])
 PY
 
-PROCESS_HITS=$(ps -axo pid=,command= | awk '
+PROCESS_HITS=$(LC_ALL=C ps -axo pid=,comm=,args= | LC_ALL=C awk '
   {
     pid=$1
+    executable=$2
     $1=""
+    $2=""
     command=$0
     if (command ~ /awk/ || command ~ /verify[.]sh/) next
-    if (command ~ /codex app-server/) print "app-server pid=" pid
-    else if (command ~ /runcat-account-usage[.]py/) print "helper pid=" pid
-    else if (command ~ /runcat-hook[.]py/) print "hook pid=" pid
+    is_python = executable ~ /[Pp]ython/ || executable ~ /runcat-(account-usage|hook|refresh)[.]py/
+    is_codex = executable ~ /[Cc]odex/
+    if (is_codex && command ~ /app-server/) print "app-server pid=" pid
+    else if (is_python && command ~ /runcat-account-usage[.]py/) print "helper pid=" pid
+    else if (is_python && command ~ /runcat-hook[.]py/) print "hook pid=" pid
+    else if (is_python && command ~ /runcat-refresh[.]py/) print "refresh pid=" pid
   }
 ')
 if [ -n "$PROCESS_HITS" ]; then
