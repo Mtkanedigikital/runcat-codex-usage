@@ -160,6 +160,10 @@ cp -- "$ROOT_DIR/runcat-refresh.py" "$FAIL_ROOT/runcat-refresh.py"
 cp -- "$ROOT_DIR/test_runcat_refresh.py" "$FAIL_ROOT/test_runcat_refresh.py"
 cp -- "$ROOT_DIR/test_runcat_config.py" "$FAIL_ROOT/test_runcat_config.py"
 cp -- "$ROOT_DIR/test_readme.py" "$FAIL_ROOT/test_readme.py"
+cp -- "$ROOT_DIR/README.md" "$FAIL_ROOT/README.md"
+cp -- "$ROOT_DIR/CONTRIBUTING.md" "$FAIL_ROOT/CONTRIBUTING.md"
+cp -- "$ROOT_DIR/SECURITY.md" "$FAIL_ROOT/SECURITY.md"
+cp -- "$ROOT_DIR/LICENSE" "$FAIL_ROOT/LICENSE"
 cat >"$FAIL_ROOT/test_runcat_usage.py" <<'PY'
 import unittest
 
