@@ -130,6 +130,12 @@ class ConfigStorageTests(unittest.TestCase):
 
 
 class ConfigUiTests(unittest.TestCase):
+    def test_keyboard_interrupt_is_safe(self):
+        with mock.patch.object(CONFIG, "parse_args", side_effect=KeyboardInterrupt):
+            with mock.patch("sys.stderr") as stderr:
+                self.assertEqual(CONFIG.main([]), 130)
+        self.assertTrue(stderr.write.called)
+
     def test_apply_and_cancel(self):
         with tempfile.TemporaryDirectory() as directory:
             config, usage = ConfigStorageTests().paths(directory)

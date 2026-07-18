@@ -132,12 +132,17 @@ if not isinstance(metrics, list) or not all(isinstance(metric, dict) for metric 
     raise SystemExit(1)
 allowed_titles = {
     "Model", "Context Used", "5h Remaining", "5h Reset",
-    "7d Remaining", "7d Reset", "Source",
+    "7d Remaining", "7d Reset", "Source", "Context", "7d", "Reset",
 }
 if any(metric.get("title") not in allowed_titles for metric in metrics):
     raise SystemExit(1)
+legacy_titles = {"Context", "7d", "Reset"}
+schema = "legacy-compatible" if any(metric.get("title") in legacy_titles for metric in metrics) else "current"
 bar = document.get("metricsBarValue")
-if bar is not None and (not isinstance(bar, str) or re.fullmatch(r"(?:Ctx|5h|7d) \d+(?:\.\d+)?%", bar) is None):
+if bar is not None and (
+        not isinstance(bar, str)
+        or re.fullmatch(r"(?:(?:Ctx|5h|7d) )?\d+(?:\.\d+)?%", bar) is None
+):
     raise SystemExit(1)
 try:
     datetime.datetime.strptime(document["lastUpdatedDate"], "%Y-%m-%dT%H:%M:%SZ")
@@ -164,6 +169,7 @@ if os.path.lexists(config_path):
 else:
     print("settings.defaults=true")
 print("json.valid=true")
+print("json.schema=" + schema)
 print("producer=runcat-codex-usage")
 print("producerVersion=2")
 print("dataQuality=valid")

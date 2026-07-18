@@ -364,11 +364,11 @@ def parse_args(argv=None):
 
 
 def main(argv=None):
-    args = parse_args(argv)
-    config_path = Path(args.config).expanduser()
-    usage_path = Path(args.usage).expanduser()
-    refresh_script = Path(args.refresh_script).expanduser()
     try:
+        args = parse_args(argv)
+        config_path = Path(args.config).expanduser()
+        usage_path = Path(args.usage).expanduser()
+        refresh_script = Path(args.refresh_script).expanduser()
         if args.command == "show":
             json.dump(load_config(config_path), sys.stdout, ensure_ascii=True, indent=2)
             sys.stdout.write("\n")
@@ -398,6 +398,9 @@ def main(argv=None):
             return 0
         if args.command == "ui":
             return run_ui(config_path, usage_path, refresh_script, args.python_bin)
+    except KeyboardInterrupt:
+        print("Settings canceled.", file=sys.stderr)
+        return 130
     except (ConfigError, OSError, subprocess.SubprocessError, ValueError, KeyError):
         print("RunCat Codex Usage settings failed safely. Existing data was preserved.", file=sys.stderr)
         return 1

@@ -73,6 +73,12 @@ HOME="$FAKE_HOME" CODEX_HOME="$FAKE_CODEX_HOME" "$ROOT_DIR/scripts/install.sh"
 [ "$(mode_of "$FAKE_CODEX_HOME/runcat-configure")" = "700" ] || fail "install did not repair config launcher mode"
 
 cat >"$FAKE_CODEX_HOME/runcat-usage.json" <<'JSON'
+{"title":"Codex","producer":"runcat-codex-usage","producerVersion":2,"dataQuality":"app-server","metrics":[{"title":"Model","formattedValue":"gpt-test"},{"title":"Context","formattedValue":"25%","normalizedValue":0.25},{"title":"7d","formattedValue":"80%","normalizedValue":0.8},{"title":"Reset","formattedValue":"old"},{"title":"Source","formattedValue":"app-server"}],"metricsBarValue":"7d 80%","lastUpdatedDate":"2026-01-01T00:00:00Z"}
+JSON
+chmod 600 "$FAKE_CODEX_HOME/runcat-usage.json"
+HOME="$FAKE_HOME" CODEX_HOME="$FAKE_CODEX_HOME" "$ROOT_DIR/scripts/verify.sh"
+
+cat >"$FAKE_CODEX_HOME/runcat-usage.json" <<'JSON'
 {"title":"Codex","producer":"runcat-codex-usage","producerVersion":2,"dataQuality":"app-server","metrics":[{"title":"Model","formattedValue":"gpt-test"},{"title":"Context Used","formattedValue":"25%","normalizedValue":0.25},{"title":"7d Remaining","formattedValue":"80%","normalizedValue":0.8},{"title":"Source","formattedValue":"app-server"}],"metricsBarValue":"Ctx 25%","lastUpdatedDate":"2026-01-01T00:00:00Z"}
 JSON
 chmod 600 "$FAKE_CODEX_HOME/runcat-usage.json"
