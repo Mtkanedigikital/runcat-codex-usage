@@ -8,6 +8,8 @@ This project provides a macOS Stop hook and periodic launchd refresh that displa
 
 This is an independent, unofficial project. It is not affiliated with, endorsed by, or officially supported by OpenAI, Codex, RunCat Neo, or the RunCat Neo developers. It has been tested with Codex CLI `v0.144.5`, but internal app-server or transcript changes may break it. Use it at your own risk.
 
+This is not a replacement for the [official Codex sample](https://github.com/runcat-dev/RunCatNeo/tree/main/docs/samples/codex). It is an unofficial extended integration that adds weekly remaining capacity, reset times, background refresh, a configuration UI, and operational safety controls.
+
 The default card shows every available row:
 
 - `Model`: model name from the Codex Stop hook input
@@ -101,7 +103,7 @@ Complete a normal prompt so the Stop hook runs. `/status` alone may not run the 
 
 ### 5. Register the JSON with RunCat Neo
 
-Register this path as a local JSON Custom Metric:
+In RunCat Neo, open `Settings → Metrics → Custom Metrics`, select `Add Custom Metrics Source`, and register this path:
 
 ```text
 $HOME/.codex/runcat-usage.json
@@ -128,7 +130,7 @@ The LaunchAgent label is `com.mtkanedigikital.runcat-codex-usage`; `RunAtLoad=tr
 ./scripts/configure.sh
 ```
 
-The English-only external UI supports Metrics Bar selection, visibility toggles, Apply, Reset to Defaults, Refresh Now, Open RunCat JSON, and Cancel. RunCat Neo Custom Metrics does not currently provide a supported card action for opening this UI, so there is no in-card Settings button.
+The English-only external UI supports Metrics Bar selection, visibility toggles, Apply, Reset to Defaults, Refresh Now, Open RunCat JSON, and Cancel. The RunCat Neo Custom Metrics schema does not currently define `actions`, `button`, or `url` fields for opening this UI, so there is no in-card Settings button.
 
 ## AccountUsage Selection and Safety
 
@@ -342,7 +344,7 @@ Restore settings or other purged data to the original relative location with `cp
 
 Codex app-server, `account/rateLimits/read`, Stop hook input, and transcript formats may change. Revalidate the generated schema and all tests after a Codex CLI update. Retrieval failure preserves an existing valid higher-quality JSON.
 
-The LaunchAgent runs in the signed-in user's GUI domain and may not run exactly every 10 minutes during sleep or logout. The external settings UI depends on standard macOS AppleScript dialogs. An in-card Settings button remains deferred because RunCat Neo Custom Metrics has no supported action field; implementing one requires a future RunCat Neo change and is not claimed here.
+The LaunchAgent runs in the signed-in user's GUI domain and may not run exactly every 10 minutes during sleep or logout. The external settings UI depends on standard macOS AppleScript dialogs. An in-card Settings button remains deferred because the RunCat Neo Custom Metrics schema has no `actions`, `button`, or `url` field; implementing one requires a future RunCat Neo change and is not claimed here.
 
 ## Acknowledgements
 
@@ -359,6 +361,8 @@ RunCat Neo is a separate project distributed under the Apache License 2.0. This 
 このプロジェクトは、Codex CLIの利用状況をRunCat Neoに表示するmacOS向けStopフックとlaunchd定期更新を提供します。StopフックはCodexの応答後に取得できる全項目を更新し、任意のLaunchAgentはCodex未操作中も10分ごとにAccountUsageを更新します。
 
 これは独立した非公式プロジェクトです。OpenAI、Codex、RunCat Neo、RunCat Neo開発者との提携、承認、公式サポートはありません。Codex CLI `v0.144.5`で動作確認していますが、app-serverやトランスクリプトの内部変更により動作しなくなる可能性があります。利用は自己責任でお願いします。
+
+これは[公式Codexサンプル](https://github.com/runcat-dev/RunCatNeo/tree/main/docs/samples/codex)の置換ではなく、weekly remaining（週次残量）、reset time（リセット時刻）、background refresh（バックグラウンド更新）、configuration UI（設定UI）、operational safety（運用上の安全対策）を追加するunofficial extended integrationです。
 
 初期設定のカードは、取得できた次の行を表示します。
 
@@ -453,7 +457,7 @@ cd runcat-codex-usage
 
 ### 5. RunCat NeoへJSONを登録
 
-次のパスをローカルJSON Custom Metricとして登録します。
+RunCat Neoで`Settings → Metrics → Custom Metrics`を開き、`Add Custom Metrics Source`を選択して、次のパスを登録します。
 
 ```text
 $HOME/.codex/runcat-usage.json
@@ -480,7 +484,7 @@ LaunchAgent Labelは`com.mtkanedigikital.runcat-codex-usage`で、`RunAtLoad=tru
 ./scripts/configure.sh
 ```
 
-英語のみの外部UIで、Metrics Bar選択、表示切替、Apply、Reset to Defaults、Refresh Now、Open RunCat JSON、Cancelを操作できます。現行のRunCat Neo Custom MetricsにはこのUIを開く対応済みcard actionがないため、カード内Settingsボタンはありません。
+英語のみの外部UIで、Metrics Bar選択、表示切替、Apply、Reset to Defaults、Refresh Now、Open RunCat JSON、Cancelを操作できます。現行のRunCat Neo Custom Metrics schemaには、このUIを開く`actions`、`button`、`url` fieldが定義されていないため、カード内Settingsボタンはありません。
 
 ## AccountUsageの選択と安全性
 
@@ -694,7 +698,7 @@ install -m 700 \
 
 Codex app-server、`account/rateLimits/read`、Stopフック入力、トランスクリプト形式は変更される可能性があります。Codex CLI更新後は生成schemaと全テストを再検証してください。取得失敗時は、既存の正常な高品質JSONを保持します。
 
-LaunchAgentはログイン中ユーザーのGUI domainで動作し、スリープ中やログアウト中は正確な10分間隔で動作しない場合があります。外部設定UIはmacOS標準AppleScript dialogに依存します。RunCat Neo Custom Metricsに対応済みaction fieldがないため、カード内Settingsボタンは保留中です。実装には将来のRunCat Neo側変更が必要であり、現時点で実装済みとは記載しません。
+LaunchAgentはログイン中ユーザーのGUI domainで動作し、スリープ中やログアウト中は正確な10分間隔で動作しない場合があります。外部設定UIはmacOS標準AppleScript dialogに依存します。RunCat Neo Custom Metrics schemaに`actions`、`button`、`url` fieldがないため、カード内Settingsボタンは保留中です。実装には将来のRunCat Neo側変更が必要であり、現時点で実装済みとは記載しません。
 
 ## 謝辞
 

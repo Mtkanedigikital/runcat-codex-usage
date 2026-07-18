@@ -73,11 +73,18 @@ class ReadmeTests(unittest.TestCase):
             "StartInterval=600",
             "com.mtkanedigikital.runcat-codex-usage",
             "--purge-data",
+            "Settings → Metrics → Custom Metrics",
+            "Add Custom Metrics Source",
+            "unofficial extended integration",
+            "`actions`",
+            "`button`",
+            "`url`",
         )
         for item in required:
             with self.subTest(item=item):
                 self.assertIn(item, self.english)
                 self.assertIn(item, self.japanese)
+        self.assertNotIn("Add JSON Source", README)
 
     def test_local_links_and_english_only_public_documents(self):
         links = re.findall(r"\[[^]]+\]\(([^)]+)\)", README)
