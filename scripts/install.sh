@@ -28,28 +28,37 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 ROOT_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd -P)
 CODEX_HOME=${CODEX_HOME:-"${HOME:?HOME is required}/.codex"}
 PYTHON_BIN=${PYTHON_BIN:-python3}
-ACCOUNT_NAME=runcat-account-usage.py
-HOOK_NAME=runcat-hook.py
-REFRESH_NAME=runcat-refresh.py
-ACCOUNT_SOURCE="$ROOT_DIR/$ACCOUNT_NAME"
-HOOK_SOURCE="$ROOT_DIR/$HOOK_NAME"
-REFRESH_SOURCE="$ROOT_DIR/$REFRESH_NAME"
-ACCOUNT_TARGET="$CODEX_HOME/$ACCOUNT_NAME"
-HOOK_TARGET="$CODEX_HOME/$HOOK_NAME"
-REFRESH_TARGET="$CODEX_HOME/$REFRESH_NAME"
 HOOKS_FILE="$CODEX_HOME/hooks.json"
+CONFIG_FILE="$CODEX_HOME/runcat-codex-usage-config.json"
+NAMES=(
+  runcat-account-usage.py
+  runcat_config.py
+  runcat-configure
+  runcat-hook.py
+  runcat-refresh.py
+)
+SOURCES=()
+TARGETS=()
+CHANGES=()
+EXISTED=()
+TEMP_FILES=()
 TEST_TMP=""
-ACCOUNT_TMP=""
-HOOK_TMP=""
-REFRESH_TMP=""
+
+for name in "${NAMES[@]}"; do
+  SOURCES+=("$ROOT_DIR/$name")
+  TARGETS+=("$CODEX_HOME/$name")
+done
 
 cleanup() {
-  [ -z "$ACCOUNT_TMP" ] || rm -f -- "$ACCOUNT_TMP" 2>/dev/null || true
-  [ -z "$HOOK_TMP" ] || rm -f -- "$HOOK_TMP" 2>/dev/null || true
-  [ -z "$REFRESH_TMP" ] || rm -f -- "$REFRESH_TMP" 2>/dev/null || true
+  local path
+  set +u
+  for path in "${TEMP_FILES[@]}"; do
+    [ -z "$path" ] || rm -f -- "$path" 2>/dev/null || true
+  done
   if [ -n "$TEST_TMP" ] && [ -d "$TEST_TMP" ]; then
     rm -rf -- "$TEST_TMP"
   fi
+  set -u
 }
 trap cleanup EXIT HUP INT TERM
 
@@ -98,7 +107,7 @@ ensure_backup_directory() {
 }
 
 show_hook_example() {
-  cat >&2 <<EOF
+  cat >&2 <<'EOF'
 Required Stop hook was not found. hooks.json was not changed.
 Add an equivalent entry manually:
 {
@@ -122,7 +131,7 @@ EOF
 validate_hooks() {
   validate_regular_file_if_present "$HOOKS_FILE"
   [ -f "$HOOKS_FILE" ] || return 1
-  "$PYTHON_BIN" - "$HOOKS_FILE" "$HOOK_TARGET" <<'PY'
+  "$PYTHON_BIN" - "$HOOKS_FILE" "$CODEX_HOME/runcat-hook.py" <<'PY'
 import json
 import sys
 
@@ -141,12 +150,8 @@ for group in document.get("hooks", {}).get("Stop", []):
         if not isinstance(hook, dict):
             continue
         timeout = hook.get("timeout")
-        if (
-            hook.get("type") == "command"
-            and hook.get("command") in accepted_commands
-            and not isinstance(timeout, bool)
-            and timeout == 5
-        ):
+        if (hook.get("type") == "command" and hook.get("command") in accepted_commands
+                and not isinstance(timeout, bool) and timeout == 5):
             raise SystemExit(0)
 raise SystemExit(1)
 PY
@@ -156,130 +161,85 @@ run_preflight_tests() {
   TEST_TMP=$(mktemp -d "${TMPDIR:-/tmp}/runcat-install-test.XXXXXX")
   echo "Running Python syntax checks..."
   PYTHONPYCACHEPREFIX="$TEST_TMP/pycache" "$PYTHON_BIN" -m py_compile \
-    "$ACCOUNT_SOURCE" "$HOOK_SOURCE" "$REFRESH_SOURCE" \
-    "$ROOT_DIR/test_runcat_usage.py" "$ROOT_DIR/test_runcat_refresh.py" || return 1
+    "$ROOT_DIR/runcat-account-usage.py" "$ROOT_DIR/runcat_config.py" \
+    "$ROOT_DIR/runcat-hook.py" "$ROOT_DIR/runcat-refresh.py" \
+    "$ROOT_DIR/test_runcat_usage.py" "$ROOT_DIR/test_runcat_refresh.py" \
+    "$ROOT_DIR/test_runcat_config.py" "$ROOT_DIR/test_readme.py" || return 1
   echo "Running Python tests..."
   (
     cd -- "$ROOT_DIR"
-    PYTHONPYCACHEPREFIX="$TEST_TMP/pycache" \
-      PYTHONWARNINGS=error::ResourceWarning \
-      "$PYTHON_BIN" -m unittest -v test_runcat_usage.py test_runcat_refresh.py
+    PYTHONPYCACHEPREFIX="$TEST_TMP/pycache" PYTHONWARNINGS=error::ResourceWarning \
+      "$PYTHON_BIN" -m unittest -v \
+      test_runcat_usage.py test_runcat_refresh.py test_runcat_config.py test_readme.py
   ) || return 1
 }
 
 restore_previous_files() {
   local backup_dir=$1
-  local account_existed=$2
-  local hook_existed=$3
-  local account_changed=$4
-  local hook_changed=$5
-  local refresh_existed=$6
-  local refresh_changed=$7
+  local index
+  local temporary
   set +e
-  if [ "$account_changed" -eq 1 ]; then
-    if [ "$account_existed" -eq 1 ]; then
-      ACCOUNT_TMP=$(mktemp "$CODEX_HOME/.${ACCOUNT_NAME}.restore.XXXXXX")
-      install -m 700 -- "$backup_dir/$ACCOUNT_NAME" "$ACCOUNT_TMP"
-      mv -f -- "$ACCOUNT_TMP" "$ACCOUNT_TARGET"
+  for index in "${!NAMES[@]}"; do
+    [ "${CHANGES[$index]}" -eq 1 ] || continue
+    if [ "${EXISTED[$index]}" -eq 1 ]; then
+      temporary=$(mktemp "$CODEX_HOME/.${NAMES[$index]}.restore.XXXXXX")
+      install -m 700 -- "$backup_dir/${NAMES[$index]}" "$temporary"
+      mv -f -- "$temporary" "${TARGETS[$index]}"
     else
-      rm -f -- "$ACCOUNT_TARGET"
+      rm -f -- "${TARGETS[$index]}"
     fi
-  fi
-  if [ "$hook_changed" -eq 1 ]; then
-    if [ "$hook_existed" -eq 1 ]; then
-      HOOK_TMP=$(mktemp "$CODEX_HOME/.${HOOK_NAME}.restore.XXXXXX")
-      install -m 700 -- "$backup_dir/$HOOK_NAME" "$HOOK_TMP"
-      mv -f -- "$HOOK_TMP" "$HOOK_TARGET"
-    else
-      rm -f -- "$HOOK_TARGET"
-    fi
-  fi
-  if [ "$refresh_changed" -eq 1 ]; then
-    if [ "$refresh_existed" -eq 1 ]; then
-      REFRESH_TMP=$(mktemp "$CODEX_HOME/.${REFRESH_NAME}.restore.XXXXXX")
-      install -m 700 -- "$backup_dir/$REFRESH_NAME" "$REFRESH_TMP"
-      mv -f -- "$REFRESH_TMP" "$REFRESH_TARGET"
-    else
-      rm -f -- "$REFRESH_TARGET"
-    fi
-  fi
+  done
   set -e
 }
 
-show_restore_commands() {
-  local backup_dir=$1
-  local backup_name
-  backup_name=$(basename -- "$backup_dir")
-  echo "Backup: CODEX_HOME/backups/runcat-codex-usage/$backup_name" >&2
-  echo "Restore with the following commands if needed:" >&2
-  if [ -f "$backup_dir/$ACCOUNT_NAME" ]; then
-    printf 'install -m 700 "$CODEX_HOME/backups/runcat-codex-usage/%s/%s" "$CODEX_HOME/%s"\n' \
-      "$backup_name" "$ACCOUNT_NAME" "$ACCOUNT_NAME" >&2
-  fi
-  if [ -f "$backup_dir/$HOOK_NAME" ]; then
-    printf 'install -m 700 "$CODEX_HOME/backups/runcat-codex-usage/%s/%s" "$CODEX_HOME/%s"\n' \
-      "$backup_name" "$HOOK_NAME" "$HOOK_NAME" >&2
-  fi
-  if [ -f "$backup_dir/$REFRESH_NAME" ]; then
-    printf 'install -m 700 "$CODEX_HOME/backups/runcat-codex-usage/%s/%s" "$CODEX_HOME/%s"\n' \
-      "$backup_name" "$REFRESH_NAME" "$REFRESH_NAME" >&2
-  fi
-}
-
 validate_owned_directory "$CODEX_HOME"
-[ ! -L "$ACCOUNT_SOURCE" ] && [ -f "$ACCOUNT_SOURCE" ] || fail "workspace account helper is unsafe or missing"
-[ ! -L "$HOOK_SOURCE" ] && [ -f "$HOOK_SOURCE" ] || fail "workspace hook is unsafe or missing"
-[ ! -L "$REFRESH_SOURCE" ] && [ -f "$REFRESH_SOURCE" ] || fail "workspace refresh is unsafe or missing"
-validate_regular_file_if_present "$ACCOUNT_TARGET"
-validate_regular_file_if_present "$HOOK_TARGET"
-validate_regular_file_if_present "$REFRESH_TARGET"
+validate_regular_file_if_present "$CONFIG_FILE"
+if [ -f "$CONFIG_FILE" ] && [ "$(stat_mode "$CONFIG_FILE")" != "600" ]; then
+  fail "settings file mode must be 0600"
+fi
+
+for index in "${!NAMES[@]}"; do
+  [ ! -L "${SOURCES[$index]}" ] && [ -f "${SOURCES[$index]}" ] \
+    || fail "workspace runtime file is unsafe or missing"
+  validate_regular_file_if_present "${TARGETS[$index]}"
+done
 
 if ! validate_hooks; then
   show_hook_example
   exit 2
 fi
-
 if ! run_preflight_tests; then
   fail "preflight tests failed; CODEX_HOME was not modified"
 fi
 
-ACCOUNT_CHANGE=1
-HOOK_CHANGE=1
-REFRESH_CHANGE=1
-ACCOUNT_EXISTED=0
-HOOK_EXISTED=0
-REFRESH_EXISTED=0
-if [ -f "$ACCOUNT_TARGET" ]; then
-  ACCOUNT_EXISTED=1
-  if [ "$(sha256_file "$ACCOUNT_SOURCE")" = "$(sha256_file "$ACCOUNT_TARGET")" ] \
-    && [ "$(stat_mode "$ACCOUNT_TARGET")" = "700" ]; then
-    ACCOUNT_CHANGE=0
+for index in "${!NAMES[@]}"; do
+  change=1
+  existed=0
+  if [ -f "${TARGETS[$index]}" ]; then
+    existed=1
+    if [ "$(sha256_file "${SOURCES[$index]}")" = "$(sha256_file "${TARGETS[$index]}")" ] \
+      && [ "$(stat_mode "${TARGETS[$index]}")" = "700" ]; then
+      change=0
+    fi
   fi
-fi
-if [ -f "$HOOK_TARGET" ]; then
-  HOOK_EXISTED=1
-  if [ "$(sha256_file "$HOOK_SOURCE")" = "$(sha256_file "$HOOK_TARGET")" ] \
-    && [ "$(stat_mode "$HOOK_TARGET")" = "700" ]; then
-    HOOK_CHANGE=0
-  fi
-fi
-if [ -f "$REFRESH_TARGET" ]; then
-  REFRESH_EXISTED=1
-  if [ "$(sha256_file "$REFRESH_SOURCE")" = "$(sha256_file "$REFRESH_TARGET")" ] \
-    && [ "$(stat_mode "$REFRESH_TARGET")" = "700" ]; then
-    REFRESH_CHANGE=0
-  fi
-fi
+  CHANGES+=("$change")
+  EXISTED+=("$existed")
+done
 
-if [ "$ACCOUNT_CHANGE" -eq 0 ] && [ "$HOOK_CHANGE" -eq 0 ] && [ "$REFRESH_CHANGE" -eq 0 ]; then
+needs_change=0
+for change in "${CHANGES[@]}"; do
+  [ "$change" -eq 0 ] || needs_change=1
+done
+if [ "$needs_change" -eq 0 ]; then
   echo "Already installed and up to date."
   exit 0
 fi
 
 if [ "$DRY_RUN" -eq 1 ]; then
-  [ "$ACCOUNT_CHANGE" -eq 0 ] || echo "DRY-RUN: would install $ACCOUNT_NAME"
-  [ "$HOOK_CHANGE" -eq 0 ] || echo "DRY-RUN: would install $HOOK_NAME"
-  [ "$REFRESH_CHANGE" -eq 0 ] || echo "DRY-RUN: would install $REFRESH_NAME"
+  for index in "${!NAMES[@]}"; do
+    [ "${CHANGES[$index]}" -eq 0 ] || echo "DRY-RUN: would install ${NAMES[$index]}"
+  done
+  [ ! -f "$CONFIG_FILE" ] || echo "DRY-RUN: settings would be backed up and left unchanged"
   echo "DRY-RUN: hooks.json would remain unchanged"
   exit 0
 fi
@@ -295,58 +255,48 @@ if [ -e "$BACKUP_DIR" ] || [ -L "$BACKUP_DIR" ]; then
 fi
 mkdir -m 700 -- "$BACKUP_DIR"
 
-if [ "$ACCOUNT_CHANGE" -eq 1 ] && [ "$ACCOUNT_EXISTED" -eq 1 ]; then
-  cp -p -- "$ACCOUNT_TARGET" "$BACKUP_DIR/$ACCOUNT_NAME"
-fi
-if [ "$HOOK_CHANGE" -eq 1 ] && [ "$HOOK_EXISTED" -eq 1 ]; then
-  cp -p -- "$HOOK_TARGET" "$BACKUP_DIR/$HOOK_NAME"
-fi
-if [ "$REFRESH_CHANGE" -eq 1 ] && [ "$REFRESH_EXISTED" -eq 1 ]; then
-  cp -p -- "$REFRESH_TARGET" "$BACKUP_DIR/$REFRESH_NAME"
-fi
-
-if [ "$ACCOUNT_CHANGE" -eq 1 ]; then
-  ACCOUNT_TMP=$(mktemp "$CODEX_HOME/.${ACCOUNT_NAME}.install.XXXXXX")
-  install -m 700 -- "$ACCOUNT_SOURCE" "$ACCOUNT_TMP"
-fi
-if [ "$HOOK_CHANGE" -eq 1 ]; then
-  HOOK_TMP=$(mktemp "$CODEX_HOME/.${HOOK_NAME}.install.XXXXXX")
-  install -m 700 -- "$HOOK_SOURCE" "$HOOK_TMP"
-fi
-if [ "$REFRESH_CHANGE" -eq 1 ]; then
-  REFRESH_TMP=$(mktemp "$CODEX_HOME/.${REFRESH_NAME}.install.XXXXXX")
-  install -m 700 -- "$REFRESH_SOURCE" "$REFRESH_TMP"
+for index in "${!NAMES[@]}"; do
+  if [ "${CHANGES[$index]}" -eq 1 ] && [ "${EXISTED[$index]}" -eq 1 ]; then
+    cp -p -- "${TARGETS[$index]}" "$BACKUP_DIR/${NAMES[$index]}"
+  fi
+done
+if [ -f "$CONFIG_FILE" ]; then
+  cp -p -- "$CONFIG_FILE" "$BACKUP_DIR/$(basename -- "$CONFIG_FILE")"
 fi
 
-DEPLOY_FAILED=0
-if [ "$ACCOUNT_CHANGE" -eq 1 ]; then
-  mv -f -- "$ACCOUNT_TMP" "$ACCOUNT_TARGET" || DEPLOY_FAILED=1
-fi
-if [ "$DEPLOY_FAILED" -eq 0 ] && [ "$HOOK_CHANGE" -eq 1 ]; then
-  mv -f -- "$HOOK_TMP" "$HOOK_TARGET" || DEPLOY_FAILED=1
-fi
-if [ "$DEPLOY_FAILED" -eq 0 ] && [ "$REFRESH_CHANGE" -eq 1 ]; then
-  mv -f -- "$REFRESH_TMP" "$REFRESH_TARGET" || DEPLOY_FAILED=1
-fi
-if [ "$DEPLOY_FAILED" -ne 0 ]; then
-  restore_previous_files "$BACKUP_DIR" "$ACCOUNT_EXISTED" "$HOOK_EXISTED" \
-    "$ACCOUNT_CHANGE" "$HOOK_CHANGE" "$REFRESH_EXISTED" "$REFRESH_CHANGE"
-  show_restore_commands "$BACKUP_DIR"
+for index in "${!NAMES[@]}"; do
+  temporary=""
+  if [ "${CHANGES[$index]}" -eq 1 ]; then
+    temporary=$(mktemp "$CODEX_HOME/.${NAMES[$index]}.install.XXXXXX")
+    install -m 700 -- "${SOURCES[$index]}" "$temporary"
+  fi
+  TEMP_FILES+=("$temporary")
+done
+
+deploy_failed=0
+for index in "${!NAMES[@]}"; do
+  if [ "$deploy_failed" -eq 0 ] && [ "${CHANGES[$index]}" -eq 1 ]; then
+    if mv -f -- "${TEMP_FILES[$index]}" "${TARGETS[$index]}"; then
+      TEMP_FILES[$index]=""
+    else
+      deploy_failed=1
+    fi
+  fi
+done
+if [ "$deploy_failed" -ne 0 ]; then
+  restore_previous_files "$BACKUP_DIR"
   fail "installation failed and previous files were restored"
 fi
 
-if [ "$(sha256_file "$ACCOUNT_SOURCE")" != "$(sha256_file "$ACCOUNT_TARGET")" ] \
-  || [ "$(sha256_file "$HOOK_SOURCE")" != "$(sha256_file "$HOOK_TARGET")" ] \
-  || [ "$(sha256_file "$REFRESH_SOURCE")" != "$(sha256_file "$REFRESH_TARGET")" ] \
-  || [ "$(stat_mode "$ACCOUNT_TARGET")" != "700" ] \
-  || [ "$(stat_mode "$HOOK_TARGET")" != "700" ] \
-  || [ "$(stat_mode "$REFRESH_TARGET")" != "700" ]; then
-  restore_previous_files "$BACKUP_DIR" "$ACCOUNT_EXISTED" "$HOOK_EXISTED" \
-    "$ACCOUNT_CHANGE" "$HOOK_CHANGE" "$REFRESH_EXISTED" "$REFRESH_CHANGE"
-  show_restore_commands "$BACKUP_DIR"
-  fail "post-install verification failed and previous files were restored"
-fi
+for index in "${!NAMES[@]}"; do
+  if [ "$(sha256_file "${SOURCES[$index]}")" != "$(sha256_file "${TARGETS[$index]}")" ] \
+    || [ "$(stat_mode "${TARGETS[$index]}")" != "700" ]; then
+    restore_previous_files "$BACKUP_DIR"
+    fail "post-install verification failed and previous files were restored"
+  fi
+done
 
 echo "Installation completed."
 echo "Backup: CODEX_HOME/backups/runcat-codex-usage/$(basename -- "$BACKUP_DIR")"
+echo "Settings were backed up when present and were not modified."
 echo "hooks.json was verified and not modified."

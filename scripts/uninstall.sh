@@ -31,14 +31,20 @@ ROOT_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd -P)
 CODEX_HOME=${CODEX_HOME:-"${HOME:?HOME is required}/.codex"}
 LABEL=com.mtkanedigikital.runcat-codex-usage
 DOMAIN="gui/$(id -u)"
-ACCOUNT_TARGET="$CODEX_HOME/runcat-account-usage.py"
-HOOK_TARGET="$CODEX_HOME/runcat-hook.py"
-REFRESH_TARGET="$CODEX_HOME/runcat-refresh.py"
 LAUNCH_AGENT_PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-USAGE_TARGET="$CODEX_HOME/runcat-usage.json"
-LOCK_TARGET="$CODEX_HOME/runcat-usage.json.lock"
 LOGS_DIR="$CODEX_HOME/logs"
 LOG_TARGET="$LOGS_DIR/runcat-account-usage.log"
+CONFIG_TARGET="$CODEX_HOME/runcat-codex-usage-config.json"
+CONFIG_LOCK_TARGET="$CODEX_HOME/runcat-codex-usage-config.json.lock"
+USAGE_TARGET="$CODEX_HOME/runcat-usage.json"
+USAGE_LOCK_TARGET="$CODEX_HOME/runcat-usage.json.lock"
+RUNTIME_TARGETS=(
+  "$CODEX_HOME/runcat-account-usage.py"
+  "$CODEX_HOME/runcat_config.py"
+  "$CODEX_HOME/runcat-configure"
+  "$CODEX_HOME/runcat-hook.py"
+  "$CODEX_HOME/runcat-refresh.py"
+)
 
 stat_uid() {
   stat -f '%u' "$1" 2>/dev/null || stat -c '%u' "$1"
@@ -73,38 +79,35 @@ ensure_backup_directory() {
 }
 
 validate_owned_directory "$CODEX_HOME"
-validate_regular_file_if_present "$ACCOUNT_TARGET"
-validate_regular_file_if_present "$HOOK_TARGET"
-validate_regular_file_if_present "$REFRESH_TARGET"
+for path in "${RUNTIME_TARGETS[@]}"; do
+  validate_regular_file_if_present "$path"
+done
 
 if [ -e "$LAUNCH_AGENT_PLIST" ] || [ -L "$LAUNCH_AGENT_PLIST" ]; then
   fail "LaunchAgent plist is still installed; run scripts/uninstall-launchd.sh first"
 fi
-if /bin/launchctl print "$DOMAIN/$LABEL" 2>/dev/null | grep -F -- "$REFRESH_TARGET" >/dev/null; then
+if /bin/launchctl print "$DOMAIN/$LABEL" 2>/dev/null \
+  | grep -F -- "$CODEX_HOME/runcat-refresh.py" >/dev/null; then
   fail "LaunchAgent is still registered; run scripts/uninstall-launchd.sh first"
 fi
 
-TARGETS=("$ACCOUNT_TARGET" "$HOOK_TARGET" "$REFRESH_TARGET")
+TARGETS=("${RUNTIME_TARGETS[@]}")
 if [ "$PURGE_DATA" -eq 1 ]; then
-  validate_regular_file_if_present "$USAGE_TARGET"
-  validate_regular_file_if_present "$LOCK_TARGET"
-  if [ -e "$LOGS_DIR" ] || [ -L "$LOGS_DIR" ]; then
-    validate_owned_directory "$LOGS_DIR"
-    validate_regular_file_if_present "$LOG_TARGET"
-  fi
-  TARGETS+=("$USAGE_TARGET" "$LOCK_TARGET" "$LOG_TARGET")
+  for path in "$USAGE_TARGET" "$USAGE_LOCK_TARGET" "$CONFIG_TARGET" \
+    "$CONFIG_LOCK_TARGET" "$LOG_TARGET"; do
+    validate_regular_file_if_present "$path"
+    TARGETS+=("$path")
+  done
 fi
 
 EXISTING=()
 for path in "${TARGETS[@]}"; do
-  if [ -f "$path" ]; then
-    EXISTING+=("$path")
-  fi
+  [ ! -f "$path" ] || EXISTING+=("$path")
 done
 
 if [ "${#EXISTING[@]}" -eq 0 ]; then
   echo "Nothing to uninstall."
-  echo "hooks.json was not modified."
+  echo "Settings, RunCat JSON, logs, and hooks.json were not modified."
   exit 0
 fi
 
@@ -112,6 +115,9 @@ if [ "$DRY_RUN" -eq 1 ]; then
   for path in "${EXISTING[@]}"; do
     echo "DRY-RUN: would back up and remove $(basename -- "$path")"
   done
+  if [ "$PURGE_DATA" -eq 0 ]; then
+    echo "DRY-RUN: settings, RunCat JSON, locks, and logs would remain unchanged"
+  fi
   echo "DRY-RUN: hooks.json would remain unchanged"
   exit 0
 fi
@@ -131,30 +137,21 @@ for path in "${EXISTING[@]}"; do
   cp -p -- "$path" "$BACKUP_DIR/$(basename -- "$path")"
 done
 
-REMOVE_FAILED=0
+remove_failed=0
 for path in "${EXISTING[@]}"; do
-  rm -f -- "$path" || REMOVE_FAILED=1
+  rm -f -- "$path" || remove_failed=1
 done
-
-if [ "$REMOVE_FAILED" -ne 0 ]; then
-  BACKUP_NAME=$(basename -- "$BACKUP_DIR")
-  echo "Uninstall was incomplete. Restore from CODEX_HOME/backups/runcat-codex-usage/$BACKUP_NAME" >&2
-  for path in "${EXISTING[@]}"; do
-    NAME=$(basename -- "$path")
-    TARGET_RELATIVE=$NAME
-    [ "$path" != "$LOG_TARGET" ] || TARGET_RELATIVE="logs/$NAME"
-    printf 'cp -p "$CODEX_HOME/backups/runcat-codex-usage/%s/%s" "$CODEX_HOME/%s"\n' \
-      "$BACKUP_NAME" "$NAME" "$TARGET_RELATIVE" >&2
-  done
+if [ "$remove_failed" -ne 0 ]; then
+  echo "Uninstall was incomplete. Restore files from the reported backup." >&2
   fail "uninstall failed"
 fi
 
 echo "Uninstall completed."
 echo "Backup: CODEX_HOME/backups/runcat-codex-usage/$(basename -- "$BACKUP_DIR")"
 if [ "$PURGE_DATA" -eq 0 ]; then
-  echo "RunCat JSON and logs were retained."
+  echo "Settings, RunCat JSON, locks, and logs were retained."
 else
-  echo "RunCat JSON, lock, and account helper log were purged."
+  echo "Settings, RunCat JSON, locks, and the account helper log were purged."
 fi
 echo "hooks.json was not modified."
 echo "Workspace files were not modified."

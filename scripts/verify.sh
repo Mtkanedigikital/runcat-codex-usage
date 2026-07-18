@@ -28,17 +28,16 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 ROOT_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd -P)
 CODEX_HOME=${CODEX_HOME:-"${HOME:?HOME is required}/.codex"}
 PYTHON_BIN=${PYTHON_BIN:-python3}
-ACCOUNT_NAME=runcat-account-usage.py
-HOOK_NAME=runcat-hook.py
-REFRESH_NAME=runcat-refresh.py
-ACCOUNT_SOURCE="$ROOT_DIR/$ACCOUNT_NAME"
-HOOK_SOURCE="$ROOT_DIR/$HOOK_NAME"
-REFRESH_SOURCE="$ROOT_DIR/$REFRESH_NAME"
-ACCOUNT_TARGET="$CODEX_HOME/$ACCOUNT_NAME"
-HOOK_TARGET="$CODEX_HOME/$HOOK_NAME"
-REFRESH_TARGET="$CODEX_HOME/$REFRESH_NAME"
 HOOKS_FILE="$CODEX_HOME/hooks.json"
 USAGE_FILE="$CODEX_HOME/runcat-usage.json"
+CONFIG_FILE="$CODEX_HOME/runcat-codex-usage-config.json"
+NAMES=(
+  runcat-account-usage.py
+  runcat_config.py
+  runcat-configure
+  runcat-hook.py
+  runcat-refresh.py
+)
 
 stat_uid() {
   stat -f '%u' "$1" 2>/dev/null || stat -c '%u' "$1"
@@ -74,26 +73,19 @@ validate_regular_file() {
 }
 
 validate_owned_directory "$CODEX_HOME"
-validate_regular_file "$ACCOUNT_SOURCE"
-validate_regular_file "$HOOK_SOURCE"
-validate_regular_file "$REFRESH_SOURCE"
-validate_regular_file "$ACCOUNT_TARGET"
-validate_regular_file "$HOOK_TARGET"
-validate_regular_file "$REFRESH_TARGET"
+for name in "${NAMES[@]}"; do
+  source="$ROOT_DIR/$name"
+  target="$CODEX_HOME/$name"
+  validate_regular_file "$source"
+  validate_regular_file "$target"
+  [ "$(sha256_file "$source")" = "$(sha256_file "$target")" ] \
+    || fail "$name SHA-256 mismatch"
+  [ "$(stat_mode "$target")" = "700" ] || fail "$name mode must be 0700"
+done
 validate_regular_file "$HOOKS_FILE"
 validate_regular_file "$USAGE_FILE"
 
-[ "$(sha256_file "$ACCOUNT_SOURCE")" = "$(sha256_file "$ACCOUNT_TARGET")" ] \
-  || fail "account helper SHA-256 mismatch"
-[ "$(sha256_file "$HOOK_SOURCE")" = "$(sha256_file "$HOOK_TARGET")" ] \
-  || fail "hook SHA-256 mismatch"
-[ "$(sha256_file "$REFRESH_SOURCE")" = "$(sha256_file "$REFRESH_TARGET")" ] \
-  || fail "refresh SHA-256 mismatch"
-[ "$(stat_mode "$ACCOUNT_TARGET")" = "700" ] || fail "account helper mode must be 0700"
-[ "$(stat_mode "$HOOK_TARGET")" = "700" ] || fail "hook mode must be 0700"
-[ "$(stat_mode "$REFRESH_TARGET")" = "700" ] || fail "refresh mode must be 0700"
-
-"$PYTHON_BIN" - "$HOOKS_FILE" "$HOOK_TARGET" <<'PY'
+"$PYTHON_BIN" - "$HOOKS_FILE" "$CODEX_HOME/runcat-hook.py" <<'PY'
 import json
 import sys
 
@@ -103,70 +95,85 @@ try:
         document = json.load(source)
 except (OSError, UnicodeError, json.JSONDecodeError):
     raise SystemExit(1)
-
-accepted_commands = {target, "~/.codex/runcat-hook.py", "$HOME/.codex/runcat-hook.py"}
+accepted = {target, "~/.codex/runcat-hook.py", "$HOME/.codex/runcat-hook.py"}
 for group in document.get("hooks", {}).get("Stop", []):
     if not isinstance(group, dict):
         continue
     for hook in group.get("hooks", []):
-        if not isinstance(hook, dict):
-            continue
-        timeout = hook.get("timeout")
-        if (
-            hook.get("type") == "command"
-            and hook.get("command") in accepted_commands
-            and not isinstance(timeout, bool)
-            and timeout == 5
-        ):
+        timeout = hook.get("timeout") if isinstance(hook, dict) else None
+        if (isinstance(hook, dict) and hook.get("type") == "command"
+                and hook.get("command") in accepted and not isinstance(timeout, bool)
+                and timeout == 5):
             print("hooks.stop=ok")
             raise SystemExit(0)
 raise SystemExit(1)
 PY
 
-"$PYTHON_BIN" - "$USAGE_FILE" <<'PY'
+"$PYTHON_BIN" - "$USAGE_FILE" "$CONFIG_FILE" <<'PY'
 import datetime
 import json
+import os
 import re
+import stat
 import sys
 
-path = sys.argv[1]
+usage_path, config_path = sys.argv[1:]
 try:
-    with open(path, encoding="utf-8") as source:
+    with open(usage_path, encoding="utf-8") as source:
         document = json.load(source)
 except (OSError, UnicodeError, json.JSONDecodeError):
     raise SystemExit(1)
-
-if document.get("producer") != "runcat-codex-usage":
+if document.get("producer") != "runcat-codex-usage" or document.get("producerVersion") != 2:
     raise SystemExit(1)
-if document.get("producerVersion") != 2:
+if document.get("dataQuality") not in {"app-server", "transcript-fallback", "no-data"}:
     raise SystemExit(1)
-required_strings = ("dataQuality", "metricsBarValue", "lastUpdatedDate")
-if any(not isinstance(document.get(name), str) or not document[name] for name in required_strings):
+metrics = document.get("metrics")
+if not isinstance(metrics, list) or not all(isinstance(metric, dict) for metric in metrics):
     raise SystemExit(1)
-if document["dataQuality"] not in {"app-server", "transcript-fallback", "no-data"}:
+allowed_titles = {
+    "Model", "Context Used", "5h Remaining", "5h Reset",
+    "7d Remaining", "7d Reset", "Source",
+}
+if any(metric.get("title") not in allowed_titles for metric in metrics):
     raise SystemExit(1)
-if re.fullmatch(r"(?:7d )?\d+(?:\.\d+)?%", document["metricsBarValue"]) is None:
+bar = document.get("metricsBarValue")
+if bar is not None and (not isinstance(bar, str) or re.fullmatch(r"(?:Ctx|5h|7d) \d+(?:\.\d+)?%", bar) is None):
     raise SystemExit(1)
 try:
     datetime.datetime.strptime(document["lastUpdatedDate"], "%Y-%m-%dT%H:%M:%SZ")
-except ValueError:
+except (KeyError, TypeError, ValueError):
     raise SystemExit(1)
 
+if os.path.lexists(config_path):
+    info = os.lstat(config_path)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
+        raise SystemExit(1)
+    try:
+        with open(config_path, encoding="utf-8") as source:
+            config = json.load(source)
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        raise SystemExit(1)
+    if not isinstance(config, dict):
+        raise SystemExit(1)
+    if config.get("metricsBar", "context") not in {"context", "five_hour", "weekly"}:
+        raise SystemExit(1)
+    for key in ("showFiveHour", "showWeekly", "showResetTimes"):
+        if key in config and not isinstance(config[key], bool):
+            raise SystemExit(1)
+    print("settings.valid=true")
+else:
+    print("settings.defaults=true")
 print("json.valid=true")
 print("producer=runcat-codex-usage")
 print("producerVersion=2")
-print("dataQuality=" + document["dataQuality"])
-print("metricsBarValue=" + document["metricsBarValue"])
-print("lastUpdatedDate=" + document["lastUpdatedDate"])
+print("dataQuality=valid")
+print("metricsBarValue=valid" if bar is not None else "metricsBarValue=omitted")
+print("lastUpdatedDate=valid")
 PY
 
 PROCESS_HITS=$(LC_ALL=C ps -axo pid=,comm=,args= | LC_ALL=C awk '
   {
-    pid=$1
-    executable=$2
-    $1=""
-    $2=""
-    command=$0
+    pid=$1; executable=$2; $1=""; $2=""; command=$0
     if (command ~ /awk/ || command ~ /verify[.]sh/) next
     is_python = executable ~ /[Pp]ython/ || executable ~ /runcat-(account-usage|hook|refresh)[.]py/
     is_codex = executable ~ /[Cc]odex/
@@ -183,5 +190,6 @@ fi
 
 echo "files.sha256=ok"
 echo "files.mode=0700"
+echo "files.count=5"
 echo "processes=none"
 [ "$DRY_RUN" -eq 0 ] || echo "DRY-RUN: verification is read-only"

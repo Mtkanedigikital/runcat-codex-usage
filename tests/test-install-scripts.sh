@@ -34,16 +34,27 @@ FAKE_CODEX_HOME="$FAKE_HOME/.codex"
 mkdir -m 700 -p -- "$FAKE_CODEX_HOME/logs"
 write_hooks "$FAKE_CODEX_HOME/hooks.json" "$FAKE_CODEX_HOME/runcat-hook.py"
 printf 'old account\n' >"$FAKE_CODEX_HOME/runcat-account-usage.py"
+printf 'old config runtime\n' >"$FAKE_CODEX_HOME/runcat_config.py"
+printf 'old config launcher\n' >"$FAKE_CODEX_HOME/runcat-configure"
 printf 'old hook\n' >"$FAKE_CODEX_HOME/runcat-hook.py"
 printf 'old refresh\n' >"$FAKE_CODEX_HOME/runcat-refresh.py"
+cat >"$FAKE_CODEX_HOME/runcat-codex-usage-config.json" <<'JSON'
+{"metricsBar":"weekly","showFiveHour":true,"showWeekly":true,"showResetTimes":true}
+JSON
 chmod 700 "$FAKE_CODEX_HOME/runcat-account-usage.py" \
+  "$FAKE_CODEX_HOME/runcat_config.py" "$FAKE_CODEX_HOME/runcat-configure" \
   "$FAKE_CODEX_HOME/runcat-hook.py" "$FAKE_CODEX_HOME/runcat-refresh.py"
+chmod 600 "$FAKE_CODEX_HOME/runcat-codex-usage-config.json"
 
 HOME="$FAKE_HOME" CODEX_HOME="$FAKE_CODEX_HOME" "$ROOT_DIR/scripts/install.sh"
 [ "$(sha256_file "$ROOT_DIR/runcat-account-usage.py")" = "$(sha256_file "$FAKE_CODEX_HOME/runcat-account-usage.py")" ] || fail "account SHA mismatch"
+[ "$(sha256_file "$ROOT_DIR/runcat_config.py")" = "$(sha256_file "$FAKE_CODEX_HOME/runcat_config.py")" ] || fail "config runtime SHA mismatch"
+[ "$(sha256_file "$ROOT_DIR/runcat-configure")" = "$(sha256_file "$FAKE_CODEX_HOME/runcat-configure")" ] || fail "config launcher SHA mismatch"
 [ "$(sha256_file "$ROOT_DIR/runcat-hook.py")" = "$(sha256_file "$FAKE_CODEX_HOME/runcat-hook.py")" ] || fail "hook SHA mismatch"
 [ "$(sha256_file "$ROOT_DIR/runcat-refresh.py")" = "$(sha256_file "$FAKE_CODEX_HOME/runcat-refresh.py")" ] || fail "refresh SHA mismatch"
 [ "$(mode_of "$FAKE_CODEX_HOME/runcat-account-usage.py")" = "700" ] || fail "account mode mismatch"
+[ "$(mode_of "$FAKE_CODEX_HOME/runcat_config.py")" = "700" ] || fail "config runtime mode mismatch"
+[ "$(mode_of "$FAKE_CODEX_HOME/runcat-configure")" = "700" ] || fail "config launcher mode mismatch"
 [ "$(mode_of "$FAKE_CODEX_HOME/runcat-hook.py")" = "700" ] || fail "hook mode mismatch"
 [ "$(mode_of "$FAKE_CODEX_HOME/runcat-refresh.py")" = "700" ] || fail "refresh mode mismatch"
 BACKUP_COUNT=$(find "$FAKE_CODEX_HOME/backups/runcat-codex-usage" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')
@@ -55,12 +66,14 @@ BACKUP_COUNT_AFTER=$(find "$FAKE_CODEX_HOME/backups/runcat-codex-usage" -mindept
 
 chmod 600 "$FAKE_CODEX_HOME/runcat-hook.py"
 chmod 600 "$FAKE_CODEX_HOME/runcat-refresh.py"
+chmod 600 "$FAKE_CODEX_HOME/runcat-configure"
 HOME="$FAKE_HOME" CODEX_HOME="$FAKE_CODEX_HOME" "$ROOT_DIR/scripts/install.sh"
 [ "$(mode_of "$FAKE_CODEX_HOME/runcat-hook.py")" = "700" ] || fail "install did not repair hook mode"
 [ "$(mode_of "$FAKE_CODEX_HOME/runcat-refresh.py")" = "700" ] || fail "install did not repair refresh mode"
+[ "$(mode_of "$FAKE_CODEX_HOME/runcat-configure")" = "700" ] || fail "install did not repair config launcher mode"
 
 cat >"$FAKE_CODEX_HOME/runcat-usage.json" <<'JSON'
-{"title":"Codex","producer":"runcat-codex-usage","producerVersion":2,"dataQuality":"app-server","metricsBarValue":"7d 80%","lastUpdatedDate":"2026-01-01T00:00:00Z"}
+{"title":"Codex","producer":"runcat-codex-usage","producerVersion":2,"dataQuality":"app-server","metrics":[{"title":"Model","formattedValue":"gpt-test"},{"title":"Context Used","formattedValue":"25%","normalizedValue":0.25},{"title":"7d Remaining","formattedValue":"80%","normalizedValue":0.8},{"title":"Source","formattedValue":"app-server"}],"metricsBarValue":"Ctx 25%","lastUpdatedDate":"2026-01-01T00:00:00Z"}
 JSON
 chmod 600 "$FAKE_CODEX_HOME/runcat-usage.json"
 : >"$FAKE_CODEX_HOME/runcat-usage.json.lock"
@@ -75,19 +88,26 @@ HOME="$FAKE_HOME" CODEX_HOME="$FAKE_CODEX_HOME" "$ROOT_DIR/scripts/uninstall.sh"
 HOOKS_BEFORE=$(sha256_file "$FAKE_CODEX_HOME/hooks.json")
 HOME="$FAKE_HOME" CODEX_HOME="$FAKE_CODEX_HOME" "$ROOT_DIR/scripts/uninstall.sh"
 [ ! -e "$FAKE_CODEX_HOME/runcat-account-usage.py" ] || fail "account helper was not removed"
+[ ! -e "$FAKE_CODEX_HOME/runcat_config.py" ] || fail "config runtime was not removed"
+[ ! -e "$FAKE_CODEX_HOME/runcat-configure" ] || fail "config launcher was not removed"
 [ ! -e "$FAKE_CODEX_HOME/runcat-hook.py" ] || fail "hook was not removed"
 [ ! -e "$FAKE_CODEX_HOME/runcat-refresh.py" ] || fail "refresh was not removed"
 [ -f "$FAKE_CODEX_HOME/runcat-usage.json" ] || fail "usage JSON was not retained"
+[ -f "$FAKE_CODEX_HOME/runcat-codex-usage-config.json" ] || fail "settings were not retained"
 [ -f "$FAKE_CODEX_HOME/logs/runcat-account-usage.log" ] || fail "log was not retained"
 [ "$HOOKS_BEFORE" = "$(sha256_file "$FAKE_CODEX_HOME/hooks.json")" ] || fail "hooks changed during uninstall"
 
 HOME="$FAKE_HOME" CODEX_HOME="$FAKE_CODEX_HOME" "$ROOT_DIR/scripts/install.sh"
 HOME="$FAKE_HOME" CODEX_HOME="$FAKE_CODEX_HOME" "$ROOT_DIR/scripts/uninstall.sh" --purge-data
 [ ! -e "$FAKE_CODEX_HOME/runcat-account-usage.py" ] || fail "account helper remained after purge"
+[ ! -e "$FAKE_CODEX_HOME/runcat_config.py" ] || fail "config runtime remained after purge"
+[ ! -e "$FAKE_CODEX_HOME/runcat-configure" ] || fail "config launcher remained after purge"
 [ ! -e "$FAKE_CODEX_HOME/runcat-hook.py" ] || fail "hook remained after purge"
 [ ! -e "$FAKE_CODEX_HOME/runcat-refresh.py" ] || fail "refresh remained after purge"
 [ ! -e "$FAKE_CODEX_HOME/runcat-usage.json" ] || fail "usage JSON remained after purge"
 [ ! -e "$FAKE_CODEX_HOME/runcat-usage.json.lock" ] || fail "lock remained after purge"
+[ ! -e "$FAKE_CODEX_HOME/runcat-codex-usage-config.json" ] || fail "settings remained after purge"
+[ ! -e "$FAKE_CODEX_HOME/runcat-codex-usage-config.json.lock" ] || fail "settings lock remained after purge"
 [ ! -e "$FAKE_CODEX_HOME/logs/runcat-account-usage.log" ] || fail "log remained after purge"
 
 MISSING_HOME="$TEST_ROOT/missing hooks home"
@@ -110,6 +130,8 @@ mkdir -m 700 -p -- "$DRY_CODEX_HOME"
 write_hooks "$DRY_CODEX_HOME/hooks.json" "$DRY_CODEX_HOME/runcat-hook.py"
 HOME="$DRY_HOME" CODEX_HOME="$DRY_CODEX_HOME" "$ROOT_DIR/scripts/install.sh" --dry-run
 [ ! -e "$DRY_CODEX_HOME/runcat-account-usage.py" ] || fail "dry-run installed account helper"
+[ ! -e "$DRY_CODEX_HOME/runcat_config.py" ] || fail "dry-run installed config runtime"
+[ ! -e "$DRY_CODEX_HOME/runcat-configure" ] || fail "dry-run installed config launcher"
 [ ! -e "$DRY_CODEX_HOME/runcat-hook.py" ] || fail "dry-run installed hook"
 [ ! -e "$DRY_CODEX_HOME/runcat-refresh.py" ] || fail "dry-run installed refresh"
 [ ! -d "$DRY_CODEX_HOME/backups" ] || fail "dry-run created backups"
@@ -131,9 +153,13 @@ FAIL_ROOT="$TEST_ROOT/failing workspace"
 mkdir -p -- "$FAIL_ROOT/scripts"
 cp -- "$ROOT_DIR/scripts/install.sh" "$FAIL_ROOT/scripts/install.sh"
 cp -- "$ROOT_DIR/runcat-account-usage.py" "$FAIL_ROOT/runcat-account-usage.py"
+cp -- "$ROOT_DIR/runcat_config.py" "$FAIL_ROOT/runcat_config.py"
+cp -- "$ROOT_DIR/runcat-configure" "$FAIL_ROOT/runcat-configure"
 cp -- "$ROOT_DIR/runcat-hook.py" "$FAIL_ROOT/runcat-hook.py"
 cp -- "$ROOT_DIR/runcat-refresh.py" "$FAIL_ROOT/runcat-refresh.py"
 cp -- "$ROOT_DIR/test_runcat_refresh.py" "$FAIL_ROOT/test_runcat_refresh.py"
+cp -- "$ROOT_DIR/test_runcat_config.py" "$FAIL_ROOT/test_runcat_config.py"
+cp -- "$ROOT_DIR/test_readme.py" "$FAIL_ROOT/test_readme.py"
 cat >"$FAIL_ROOT/test_runcat_usage.py" <<'PY'
 import unittest
 
@@ -147,9 +173,12 @@ FAIL_CODEX_HOME="$FAIL_HOME/.codex"
 mkdir -m 700 -p -- "$FAIL_CODEX_HOME"
 write_hooks "$FAIL_CODEX_HOME/hooks.json" "$FAIL_CODEX_HOME/runcat-hook.py"
 printf 'unchanged account\n' >"$FAIL_CODEX_HOME/runcat-account-usage.py"
+printf 'unchanged config runtime\n' >"$FAIL_CODEX_HOME/runcat_config.py"
+printf 'unchanged config launcher\n' >"$FAIL_CODEX_HOME/runcat-configure"
 printf 'unchanged hook\n' >"$FAIL_CODEX_HOME/runcat-hook.py"
 printf 'unchanged refresh\n' >"$FAIL_CODEX_HOME/runcat-refresh.py"
 chmod 700 "$FAIL_CODEX_HOME/runcat-account-usage.py" \
+  "$FAIL_CODEX_HOME/runcat_config.py" "$FAIL_CODEX_HOME/runcat-configure" \
   "$FAIL_CODEX_HOME/runcat-hook.py" "$FAIL_CODEX_HOME/runcat-refresh.py"
 ACCOUNT_BEFORE=$(sha256_file "$FAIL_CODEX_HOME/runcat-account-usage.py")
 HOOK_BEFORE=$(sha256_file "$FAIL_CODEX_HOME/runcat-hook.py")
