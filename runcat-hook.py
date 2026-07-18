@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """RunCat Neo custom metrics producer for Codex lifecycle hooks."""
 
+import copy
 import fcntl
 import json
 import math
@@ -15,10 +16,13 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import runcat_config
 
-CODEX_HOME = Path.home() / ".codex"
+
+CODEX_HOME = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))).expanduser()
 DEFAULT_OUT = CODEX_HOME / "runcat-usage.json"
 DEFAULT_ACCOUNT_HELPER = CODEX_HOME / "runcat-account-usage.py"
+DEFAULT_CONFIG_FILE = CODEX_HOME / "runcat-codex-usage-config.json"
 PRODUCER = "runcat-codex-usage"
 PRODUCER_VERSION = 2
 DEFAULT_HOOK_BUDGET_SECONDS = 4.1
@@ -34,6 +38,10 @@ MAX_HELPER_OUTPUT_BYTES = 64 * 1024
 MAX_TRANSCRIPT_BYTES = 2 * 1024 * 1024
 JST = timezone(timedelta(hours=9), name="JST")
 QUALITY_RANK = {"no-data": 1, "transcript-fallback": 2, "app-server": 3}
+FIVE_HOUR_MINUTES = 300
+FIVE_HOUR_TOLERANCE_MINUTES = 30
+SEVEN_DAY_MINUTES = 10080
+SEVEN_DAY_TOLERANCE_MINUTES = 1440
 
 
 class DeadlineExceeded(TimeoutError):
@@ -84,7 +92,10 @@ def runtime_config():
     helper = Path(
         os.environ.get("RUNCAT_ACCOUNT_USAGE_HELPER", str(DEFAULT_ACCOUNT_HELPER))
     ).expanduser()
-    return hook_budget, account_timeout, out, helper
+    config_path = Path(
+        os.environ.get("RUNCAT_CONFIG_FILE", str(DEFAULT_CONFIG_FILE))
+    ).expanduser()
+    return hook_budget, account_timeout, out, helper, config_path
 
 
 def read_hook_input(deadline):
@@ -214,32 +225,43 @@ def context_metric(token_count):
         return None
     if context_window <= 0:
         return None
-    return percentage_metric("Context", used_tokens / context_window * 100)
+    return percentage_metric("Context Used", used_tokens / context_window * 100)
 
 
 def transcript_rate_limit_metrics(token_count):
     rate_limits = (token_count or {}).get("rate_limits")
     if not isinstance(rate_limits, dict):
         return []
-    metrics = []
-    titles = set()
+    selected = {}
     for key in ("primary", "secondary"):
         limit = rate_limits.get(key)
         if not isinstance(limit, dict):
             continue
-        title = window_title(limit.get("window_minutes"))
+        minutes = limit.get("window_minutes")
         used_percent = limit.get("used_percent")
-        remaining_percent = (
-            100 - used_percent
-            if not isinstance(used_percent, bool) and isinstance(used_percent, (int, float))
-            else None
+        if isinstance(minutes, bool) or not isinstance(minutes, (int, float)):
+            continue
+        if isinstance(used_percent, bool) or not isinstance(used_percent, (int, float)):
+            continue
+        if not math.isfinite(float(minutes)) or not math.isfinite(float(used_percent)):
+            continue
+        if not 0.0 <= float(used_percent) <= 100.0:
+            continue
+        periods = (
+            ("five_hour", FIVE_HOUR_MINUTES, FIVE_HOUR_TOLERANCE_MINUTES),
+            ("weekly", SEVEN_DAY_MINUTES, SEVEN_DAY_TOLERANCE_MINUTES),
         )
-        metric = percentage_metric(title, remaining_percent, integer=(title == "7d")) if title else None
-        if metric is not None and title not in titles:
-            metrics.append(metric)
-            titles.add(title)
+        for period, target, tolerance in periods:
+            distance = abs(float(minutes) - target)
+            if distance <= tolerance:
+                candidate = (distance, key, 100.0 - float(used_percent), limit.get("resets_at"))
+                if period not in selected or candidate[:2] < selected[period][:2]:
+                    selected[period] = candidate
+    usage = {period: {"remaining_percent": item[2], "resets_at": item[3]}
+             for period, item in selected.items()}
+    metrics = account_rate_limit_metrics(usage, source="transcript fallback")
     if metrics:
-        metrics.append({"title": "Source", "formattedValue": "transcript fallback"})
+        return metrics
     return metrics
 
 
@@ -313,34 +335,102 @@ def read_account_usage(account_timeout, helper_path, deadline):
         raise ValueError
     if usage.get("method") != "account/rateLimits/read" or usage.get("limit_id") != "codex":
         raise ValueError
-    remaining_percent = usage.get("remaining_percent")
     observed_at = usage.get("observed_at")
-    if isinstance(remaining_percent, bool) or not isinstance(remaining_percent, (int, float)):
-        raise ValueError
     if isinstance(observed_at, bool) or not isinstance(observed_at, (int, float)):
         raise ValueError
-    if not math.isfinite(float(remaining_percent)) or not math.isfinite(float(observed_at)):
+    if not math.isfinite(float(observed_at)):
+        raise ValueError
+    valid_windows = 0
+    for name in ("five_hour", "weekly"):
+        window = usage.get(name)
+        if window is None:
+            continue
+        if not isinstance(window, dict):
+            raise ValueError
+        remaining_percent = window.get("remaining_percent")
+        if isinstance(remaining_percent, bool) or not isinstance(remaining_percent, (int, float)):
+            raise ValueError
+        if not math.isfinite(float(remaining_percent)) or not 0 <= float(remaining_percent) <= 100:
+            raise ValueError
+        resets_at = window.get("resets_at")
+        if resets_at is not None and (
+            isinstance(resets_at, bool)
+            or not isinstance(resets_at, (int, float))
+            or not math.isfinite(float(resets_at))
+            or float(resets_at) < 0
+        ):
+            raise ValueError
+        valid_windows += 1
+    if not valid_windows:
         raise ValueError
     return usage
 
 
-def account_rate_limit_metrics(usage):
-    metric = percentage_metric("7d", usage.get("remaining_percent"), integer=True)
-    if metric is None:
-        raise ValueError
-    metrics = [metric]
-    resets_at = usage.get("resets_at")
-    if not isinstance(resets_at, bool) and isinstance(resets_at, (int, float)):
-        try:
-            reset = datetime.fromtimestamp(resets_at, timezone.utc).astimezone(JST)
-        except (OSError, OverflowError, ValueError):
-            reset = None
-        if reset is not None:
-            metrics.append(
-                {"title": "Reset", "formattedValue": reset.strftime("%Y-%m-%d %H:%M JST")}
-            )
-    metrics.append({"title": "Source", "formattedValue": "app-server"})
+def account_rate_limit_metrics(usage, source="app-server"):
+    metrics = []
+    periods = (
+        ("five_hour", "5h Remaining", "5h Reset", "%H:%M JST"),
+        ("weekly", "7d Remaining", "7d Reset", "%b %d %H:%M JST"),
+    )
+    for key, metric_title, reset_title, reset_format in periods:
+        window = usage.get(key)
+        if not isinstance(window, dict):
+            continue
+        metric = percentage_metric(metric_title, window.get("remaining_percent"), integer=True)
+        if metric is None:
+            continue
+        metrics.append(metric)
+        resets_at = window.get("resets_at")
+        if not isinstance(resets_at, bool) and isinstance(resets_at, (int, float)):
+            try:
+                reset = datetime.fromtimestamp(resets_at, timezone.utc).astimezone(JST)
+            except (OSError, OverflowError, ValueError):
+                reset = None
+            if reset is not None:
+                metrics.append({"title": reset_title, "formattedValue": reset.strftime(reset_format)})
+    if metrics:
+        metrics.append({"title": "Source", "formattedValue": source})
     return metrics
+
+
+def apply_settings_to_snapshot(snapshot, settings):
+    """Render a full candidate with current settings and an explicit bar fallback."""
+    rendered = copy.deepcopy(snapshot)
+    settings = runcat_config.sanitize_config(settings)
+    metrics = []
+    for metric in rendered.get("metrics", []):
+        if not isinstance(metric, dict):
+            continue
+        metric = copy.deepcopy(metric)
+        title = metric.get("title")
+        if title == "Context":
+            metric["title"] = "Context Used"
+            title = "Context Used"
+        if title in {"5h Remaining", "5h Reset"} and not settings["showFiveHour"]:
+            continue
+        if title in {"7d Remaining", "7d Reset", "7d", "Reset"} and not settings["showWeekly"]:
+            continue
+        if title in {"5h Reset", "7d Reset", "Reset"} and not settings["showResetTimes"]:
+            continue
+        metrics.append(metric)
+    rendered["metrics"] = metrics
+
+    by_title = {metric.get("title"): metric for metric in metrics}
+    choices = {
+        "context": ("Context Used", "Ctx"),
+        "five_hour": ("5h Remaining", "5h"),
+        "weekly": ("7d Remaining", "7d"),
+    }
+    fallback_order = [settings["metricsBar"], "context", "five_hour", "weekly"]
+    rendered.pop("metricsBarValue", None)
+    for choice in dict.fromkeys(fallback_order):
+        title, prefix = choices[choice]
+        metric = by_title.get(title)
+        formatted = metric.get("formattedValue") if isinstance(metric, dict) else None
+        if isinstance(formatted, str) and formatted:
+            rendered["metricsBarValue"] = f"{prefix} {formatted}"
+            break
+    return rendered
 
 
 def _metric_source(snapshot):
@@ -478,6 +568,7 @@ def atomic_write(snapshot, out, deadline):
     require_time(deadline, WRITE_RESERVE_SECONDS)
     file_descriptor, temporary_path = tempfile.mkstemp(prefix=".runcat-", dir=str(out.parent))
     try:
+        os.fchmod(file_descriptor, 0o600)
         with os.fdopen(file_descriptor, "w", encoding="utf-8") as output:
             json.dump(snapshot, output, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
             output.write("\n")
@@ -499,15 +590,21 @@ def atomic_write(snapshot, out, deadline):
         raise
 
 
-def commit_candidate(candidate, out, deadline):
+def commit_candidate(candidate, out, deadline, config_path=None):
     validate_output_parent(out)
     lock_fd = acquire_lock(out, deadline)
     try:
         require_time(deadline, WRITE_RESERVE_SECONDS)
         existing, existing_kind = read_existing_snapshot(out)
-        if not candidate_should_replace(existing, existing_kind, candidate):
+        settings = (
+            runcat_config.load_config(config_path)
+            if config_path is not None
+            else runcat_config.default_config()
+        )
+        rendered = apply_settings_to_snapshot(candidate, settings)
+        if not candidate_should_replace(existing, existing_kind, rendered):
             return False
-        atomic_write(candidate, out, deadline)
+        atomic_write(rendered, out, deadline)
         return True
     finally:
         try:
@@ -551,15 +648,10 @@ def build_candidate(hook_input, token_count, usage, hook_started_at):
             "%Y-%m-%dT%H:%M:%SZ"
         ),
     }
-    seven_day = next((item for item in metrics if item.get("title") == "7d"), None)
-    if seven_day is not None:
-        snapshot["metricsBarValue"] = f"7d {seven_day['formattedValue']}"
-    elif context is not None:
-        snapshot["metricsBarValue"] = context["formattedValue"]
     return snapshot
 
 
-def run_hook(deadline, account_timeout, out, helper_path, hook_started_at):
+def run_hook(deadline, account_timeout, out, helper_path, config_path, hook_started_at):
     hook_input = read_hook_input(deadline)
     require_time(deadline)
     token_count = latest_token_count(hook_input.get("transcript_path"), deadline)
@@ -572,16 +664,16 @@ def run_hook(deadline, account_timeout, out, helper_path, hook_started_at):
         usage = None
     candidate = build_candidate(hook_input, token_count, usage, hook_started_at)
     require_time(deadline, WRITE_RESERVE_SECONDS)
-    return commit_candidate(candidate, out, deadline)
+    return commit_candidate(candidate, out, deadline, config_path)
 
 
 def main():
     hook_started_monotonic = time.monotonic()
     hook_started_at = time.time()
     try:
-        hook_budget, account_timeout, out, helper_path = runtime_config()
+        hook_budget, account_timeout, out, helper_path, config_path = runtime_config()
         deadline = hook_started_monotonic + hook_budget
-        run_hook(deadline, account_timeout, out, helper_path, hook_started_at)
+        run_hook(deadline, account_timeout, out, helper_path, config_path, hook_started_at)
     except Exception as error:
         print(f"RunCat Codex hook failed: {type(error).__name__}", file=sys.stderr)
     print("{}")

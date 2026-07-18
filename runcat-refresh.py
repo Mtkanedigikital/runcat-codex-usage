@@ -16,7 +16,15 @@ from pathlib import Path
 
 PRODUCER = "runcat-codex-usage"
 PRODUCER_VERSION = 2
-ACCOUNT_TITLES = {"7d", "Reset", "Source"}
+ACCOUNT_TITLES = {
+    "5h Remaining",
+    "5h Reset",
+    "7d Remaining",
+    "7d Reset",
+    "7d",
+    "Reset",
+    "Source",
+}
 DEFAULT_REFRESH_BUDGET_SECONDS = 30.0
 MAX_REFRESH_BUDGET_SECONDS = 60.0
 DEFAULT_ACCOUNT_TIMEOUT_SECONDS = 20.0
@@ -57,6 +65,11 @@ def runtime_config():
     hook_library = Path(
         os.environ.get("RUNCAT_HOOK_LIBRARY", str(codex_home / "runcat-hook.py"))
     ).expanduser()
+    config_path = Path(
+        os.environ.get(
+            "RUNCAT_CONFIG_FILE", str(codex_home / "runcat-codex-usage-config.json")
+        )
+    ).expanduser()
     budget = parse_finite_float(
         os.environ.get("RUNCAT_REFRESH_DEADLINE", str(DEFAULT_REFRESH_BUDGET_SECONDS)),
         1.0,
@@ -69,7 +82,7 @@ def runtime_config():
     )
     if account_timeout >= budget:
         account_timeout = max(0.1, budget - 0.5)
-    return out, helper, hook_library, budget, account_timeout
+    return out, helper, hook_library, config_path, budget, account_timeout
 
 
 def validate_executable_source(path):
@@ -102,7 +115,12 @@ def build_candidate(existing, usage, hook):
     preserved = [
         metric for metric in candidate["metrics"] if metric.get("title") not in ACCOUNT_TITLES
     ]
+    for metric in preserved:
+        if metric.get("title") == "Context":
+            metric["title"] = "Context Used"
     account_metrics = hook.account_rate_limit_metrics(usage)
+    if not account_metrics:
+        raise ConfigurationError
     candidate["metrics"] = preserved + account_metrics
     candidate["producer"] = PRODUCER
     candidate["producerVersion"] = PRODUCER_VERSION
@@ -111,12 +129,11 @@ def build_candidate(existing, usage, hook):
     candidate["lastUpdatedDate"] = datetime.fromtimestamp(
         candidate["observedAt"], timezone.utc
     ).strftime("%Y-%m-%dT%H:%M:%SZ")
-    seven_day = next(metric for metric in account_metrics if metric.get("title") == "7d")
-    candidate["metricsBarValue"] = f"7d {seven_day['formattedValue']}"
+    candidate.pop("metricsBarValue", None)
     return candidate
 
 
-def run_refresh(out, helper_path, hook, deadline, account_timeout):
+def run_refresh(out, helper_path, hook, config_path, deadline, account_timeout):
     hook.validate_output_parent(out)
     try:
         initial, initial_kind = hook.read_existing_snapshot(out)
@@ -135,6 +152,8 @@ def run_refresh(out, helper_path, hook, deadline, account_timeout):
         if existing_kind != "owned" or not valid_owned_snapshot(existing, hook):
             return False
         candidate = build_candidate(existing, usage, hook)
+        settings = hook.runcat_config.load_config(config_path)
+        candidate = hook.apply_settings_to_snapshot(candidate, settings)
         if not hook.candidate_should_replace(existing, existing_kind, candidate):
             return False
         hook.atomic_write(candidate, out, deadline)
@@ -150,9 +169,9 @@ def main():
     try:
         signal.signal(signal.SIGTERM, handle_termination)
         signal.signal(signal.SIGINT, handle_termination)
-        out, helper, hook_library, budget, account_timeout = runtime_config()
+        out, helper, hook_library, config_path, budget, account_timeout = runtime_config()
         hook = load_hook_library(hook_library)
-        run_refresh(out, helper, hook, time.monotonic() + budget, account_timeout)
+        run_refresh(out, helper, hook, config_path, time.monotonic() + budget, account_timeout)
         return 0
     except Exception:
         return 1

@@ -40,13 +40,21 @@ def process_exists(pid):
 
 def usage_payload(observed_at, remaining=80, resets_at=2_000_000_000):
     return {
-        "window_minutes": 10080,
-        "used_percent": 100 - remaining,
-        "remaining_percent": remaining,
-        "resets_at": resets_at,
         "source": "app-server",
         "method": "account/rateLimits/read",
         "limit_id": "codex",
+        "five_hour": {
+            "window_minutes": 300,
+            "used_percent": 18,
+            "remaining_percent": 82,
+            "resets_at": 1_900_000_000,
+        },
+        "weekly": {
+            "window_minutes": 10080,
+            "used_percent": 100 - remaining,
+            "remaining_percent": remaining,
+            "resets_at": resets_at,
+        },
         "observed_at": observed_at,
     }
 
@@ -61,12 +69,12 @@ def owned_snapshot(observed_at=1000, remaining="10%", model="gpt-old", context="
         "observedAt": observed_at,
         "metrics": [
             {"title": "Model", "formattedValue": model, "extra": "preserve"},
-            {"title": "Context", "formattedValue": context, "normalizedValue": 0.25},
-            {"title": "7d", "formattedValue": remaining, "normalizedValue": 0.1},
-            {"title": "Reset", "formattedValue": "old"},
+            {"title": "Context Used", "formattedValue": context, "normalizedValue": 0.25},
+            {"title": "7d Remaining", "formattedValue": remaining, "normalizedValue": 0.1},
+            {"title": "7d Reset", "formattedValue": "old"},
             {"title": "Source", "formattedValue": "app-server"},
         ],
-        "metricsBarValue": f"7d {remaining}",
+        "metricsBarValue": f"Ctx {context}",
         "lastUpdatedDate": "1970-01-01T00:16:40Z",
     }
 
@@ -91,6 +99,7 @@ class RefreshTests(unittest.TestCase):
                 "RUNCAT_OUT_FILE": str(out),
                 "RUNCAT_ACCOUNT_USAGE_HELPER": str(helper),
                 "RUNCAT_HOOK_LIBRARY": str(HOOK_PATH),
+                "RUNCAT_CONFIG_FILE": str(Path(directory) / "runcat-codex-usage-config.json"),
                 "RUNCAT_REFRESH_DEADLINE": "3",
                 "RUNCAT_APP_SERVER_TIMEOUT": "2",
                 "PYTHONDONTWRITEBYTECODE": "1",
@@ -120,12 +129,12 @@ class RefreshTests(unittest.TestCase):
             self.assertEqual(completed.stdout, "")
             self.assertEqual(completed.stderr, "")
             after = json.loads(out.read_text(encoding="utf-8"))
-            for title in ("Model", "Context"):
+            for title in ("Model", "Context Used"):
                 old = next(metric for metric in before["metrics"] if metric["title"] == title)
                 new = next(metric for metric in after["metrics"] if metric["title"] == title)
                 self.assertEqual(new, old)
             self.assertEqual(
-                next(metric for metric in after["metrics"] if metric["title"] == "7d")[
+                next(metric for metric in after["metrics"] if metric["title"] == "7d Remaining")[
                     "formattedValue"
                 ],
                 "73%",
@@ -136,7 +145,7 @@ class RefreshTests(unittest.TestCase):
                 ],
                 "app-server",
             )
-            self.assertEqual(after["metricsBarValue"], "7d 73%")
+            self.assertEqual(after["metricsBarValue"], "Ctx 25%")
             self.assertEqual(after["observedAt"], 2000)
             self.assertEqual(after["lastUpdatedDate"], "1970-01-01T00:33:20Z")
 

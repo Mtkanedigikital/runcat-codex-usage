@@ -54,17 +54,26 @@ def weekly_snapshot(limit_id="codex", used=25, minutes=10080):
     }
 
 
-def usage_payload(observed_at=1000.0, remaining=75):
-    return {
+def usage_payload(observed_at=1000.0, remaining=75, five_hour_remaining=82):
+    payload = {
         "source": "app-server",
         "method": "account/rateLimits/read",
         "limit_id": "codex",
-        "window_minutes": 10080,
-        "used_percent": 100 - remaining,
-        "remaining_percent": remaining,
-        "resets_at": 2000000000,
+        "five_hour": {
+            "window_minutes": 300,
+            "used_percent": 100 - five_hour_remaining,
+            "remaining_percent": five_hour_remaining,
+            "resets_at": 1900000000,
+        },
+        "weekly": {
+            "window_minutes": 10080,
+            "used_percent": 100 - remaining,
+            "remaining_percent": remaining,
+            "resets_at": 2000000000,
+        },
         "observed_at": observed_at,
     }
+    return payload
 
 
 class AccountTests(unittest.TestCase):
@@ -79,7 +88,7 @@ class AccountTests(unittest.TestCase):
                 "    if message.get('method') == 'initialize':",
                 "        print(json.dumps({'id': message['id'], 'result': {}}), flush=True)",
                 "    elif message.get('method') == 'account/rateLimits/read':",
-                "        snapshot = {'limitId': 'codex', 'primary': {'windowDurationMins': 10080, 'usedPercent': 25}}",
+                "        snapshot = {'limitId': 'codex', 'primary': {'windowDurationMins': 300, 'usedPercent': 18}, 'secondary': {'windowDurationMins': 10080, 'usedPercent': 25}}",
                 "        result = {'rateLimits': snapshot, 'rateLimitsByLimitId': {'codex': snapshot}}",
                 "        print(json.dumps({'id': message['id'], 'result': result}), flush=True)",
             ]
@@ -95,7 +104,8 @@ class AccountTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"RUNCAT_CODEX_BIN": str(fake)}):
                 result = ACCOUNT.read_account_usage(1.0)
             self.assertEqual(result["limit_id"], "codex")
-            self.assertEqual(result["remaining_percent"], 75)
+            self.assertEqual(result["five_hour"]["remaining_percent"], 82)
+            self.assertEqual(result["weekly"]["remaining_percent"], 75)
 
     def test_unresponsive_app_server_is_reaped(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -197,8 +207,9 @@ class AccountTests(unittest.TestCase):
             },
             "rateLimits": weekly_snapshot("other"),
         }
-        with self.assertRaises(ACCOUNT.AppServerError):
-            ACCOUNT.select_account_usage(result)
+        selected = ACCOUNT.select_account_usage(result)
+        self.assertIn("five_hour", selected)
+        self.assertNotIn("weekly", selected)
 
     def test_closest_codex_weekly_window(self):
         result = {
@@ -211,8 +222,81 @@ class AccountTests(unittest.TestCase):
             }
         }
         selected = ACCOUNT.select_account_usage(result)
-        self.assertEqual(selected["window_minutes"], 10070)
-        self.assertEqual(selected["remaining_percent"], 80)
+        self.assertEqual(selected["weekly"]["window_minutes"], 10070)
+        self.assertEqual(selected["weekly"]["remaining_percent"], 80)
+
+    def test_primary_secondary_order_does_not_define_period(self):
+        for primary, secondary in ((300, 10080), (10080, 300)):
+            with self.subTest(primary=primary):
+                result = {
+                    "rateLimitsByLimitId": {
+                        "codex": {
+                            "limitId": "codex",
+                            "primary": {"windowDurationMins": primary, "usedPercent": 20},
+                            "secondary": {"windowDurationMins": secondary, "usedPercent": 40},
+                        }
+                    }
+                }
+                selected = ACCOUNT.select_account_usage(result)
+                self.assertEqual(selected["five_hour"]["window_minutes"], 300)
+                self.assertEqual(selected["weekly"]["window_minutes"], 10080)
+
+    def test_windows_are_selected_independently(self):
+        cases = (
+            ({"primary": {"windowDurationMins": 300, "usedPercent": 20}}, {"five_hour"}),
+            ({"primary": {"windowDurationMins": 10080, "usedPercent": 20}}, {"weekly"}),
+        )
+        for snapshot, expected in cases:
+            snapshot["limitId"] = "codex"
+            selected = ACCOUNT.select_account_usage({"rateLimitsByLimitId": {"codex": snapshot}})
+            self.assertEqual(set(selected) & {"five_hour", "weekly"}, expected)
+        with self.assertRaises(ACCOUNT.AppServerError):
+            ACCOUNT.select_account_usage(
+                {"rateLimitsByLimitId": {"codex": {"limitId": "codex"}}}
+            )
+
+    def test_duration_boundaries_and_closest_candidate(self):
+        snapshot = {
+            "primary": {"windowDurationMins": 270, "usedPercent": 10},
+            "secondary": {"window_duration_mins": 295, "used_percent": 20},
+        }
+        selected = ACCOUNT.codex_windows(snapshot)
+        self.assertEqual(selected["five_hour"]["window_minutes"], 295)
+        for minutes in (269, 331, 8639, 11521):
+            with self.subTest(minutes=minutes):
+                self.assertIsNone(
+                    ACCOUNT.window_for_duration(
+                        {"primary": {"windowDurationMins": minutes, "usedPercent": 1}},
+                        ACCOUNT.FIVE_HOUR_MINUTES if minutes < 1000 else ACCOUNT.SEVEN_DAY_MINUTES,
+                        ACCOUNT.FIVE_HOUR_TOLERANCE_MINUTES if minutes < 1000 else ACCOUNT.SEVEN_DAY_TOLERANCE_MINUTES,
+                    )
+                )
+        self.assertIsNotNone(ACCOUNT.window_for_duration(
+            {"primary": {"windowDurationMins": 330, "usedPercent": 1}}, 300, 30
+        ))
+        self.assertIsNotNone(ACCOUNT.window_for_duration(
+            {"primary": {"windowDurationMins": 8640, "usedPercent": 1}}, 10080, 1440
+        ))
+
+    def test_invalid_numbers_are_rejected_without_losing_other_period(self):
+        invalid_values = (True, -1, 101, float("nan"), float("inf"))
+        for invalid in invalid_values:
+            with self.subTest(invalid=invalid):
+                selected = ACCOUNT.codex_windows({
+                    "primary": {"windowDurationMins": 300, "usedPercent": invalid},
+                    "secondary": {"windowDurationMins": 10080, "usedPercent": 25},
+                })
+                self.assertNotIn("five_hour", selected)
+                self.assertIn("weekly", selected)
+
+    def test_invalid_reset_is_omitted_but_usage_is_retained(self):
+        for invalid in (True, -1, float("nan"), float("inf"), "secret"):
+            with self.subTest(invalid=invalid):
+                selected = ACCOUNT.codex_windows({
+                    "primary": {"windowDurationMins": 300, "usedPercent": 25, "resetsAt": invalid}
+                })
+                self.assertEqual(selected["five_hour"]["remaining_percent"], 75)
+                self.assertIsNone(selected["five_hour"]["resets_at"])
 
     def test_log_symlink_is_not_followed(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -278,6 +362,7 @@ class HookTests(unittest.TestCase):
                 "RUNCAT_ACCOUNT_USAGE_HELPER": str(helper),
                 "RUNCAT_HOOK_DEADLINE": "2.0",
                 "RUNCAT_APP_SERVER_TIMEOUT": "1.2",
+                "RUNCAT_CONFIG_FILE": str(Path(out).parent / "config.json"),
             }
         )
         if extra:
@@ -341,6 +426,83 @@ class HookTests(unittest.TestCase):
             snapshot = json.loads(out.read_text(encoding="utf-8"))
             self.assertEqual(snapshot["dataQuality"], "transcript-fallback")
             self.assertEqual(snapshot["producer"], HOOK.PRODUCER)
+
+    def test_card_labels_resets_and_normalized_values(self):
+        usage = usage_payload(observed_at=2000, remaining=46, five_hour_remaining=82)
+        metrics = HOOK.account_rate_limit_metrics(usage)
+        by_title = {metric["title"]: metric for metric in metrics}
+        self.assertEqual(by_title["5h Remaining"]["formattedValue"], "82%")
+        self.assertEqual(by_title["5h Remaining"]["normalizedValue"], 0.82)
+        self.assertEqual(by_title["7d Remaining"]["formattedValue"], "46%")
+        self.assertEqual(by_title["7d Remaining"]["normalizedValue"], 0.46)
+        self.assertIn("5h Reset", by_title)
+        self.assertIn("7d Reset", by_title)
+        context = HOOK.context_metric({
+            "info": {"last_token_usage": {"total_tokens": 540}, "model_context_window": 1000}
+        })
+        self.assertEqual(context["title"], "Context Used")
+        self.assertEqual(context["normalizedValue"], 0.54)
+
+    def test_missing_window_or_reset_omits_only_that_row(self):
+        usage = usage_payload()
+        usage.pop("five_hour")
+        usage["weekly"]["resets_at"] = None
+        titles = [metric["title"] for metric in HOOK.account_rate_limit_metrics(usage)]
+        self.assertNotIn("5h Remaining", titles)
+        self.assertNotIn("5h Reset", titles)
+        self.assertIn("7d Remaining", titles)
+        self.assertNotIn("7d Reset", titles)
+        self.assertIn("Source", titles)
+
+    def test_settings_filter_rows_and_select_metrics_bar(self):
+        full = HOOK.build_candidate(
+            {"model": "gpt-test"},
+            {"info": {"last_token_usage": {"total_tokens": 540}, "model_context_window": 1000}},
+            usage_payload(observed_at=2000, remaining=46, five_hour_remaining=82),
+            1000,
+        )
+        cases = (
+            ("context", "Ctx 54%"),
+            ("five_hour", "5h 82%"),
+            ("weekly", "7d 46%"),
+        )
+        for selected, expected in cases:
+            with self.subTest(selected=selected):
+                rendered = HOOK.apply_settings_to_snapshot(full, {
+                    "metricsBar": selected,
+                    "showFiveHour": True,
+                    "showWeekly": True,
+                    "showResetTimes": True,
+                })
+                self.assertEqual(rendered["metricsBarValue"], expected)
+
+        rendered = HOOK.apply_settings_to_snapshot(full, {
+            "metricsBar": "five_hour",
+            "showFiveHour": False,
+            "showWeekly": True,
+            "showResetTimes": False,
+        })
+        titles = {metric["title"] for metric in rendered["metrics"]}
+        self.assertFalse({"5h Remaining", "5h Reset", "7d Reset"} & titles)
+        self.assertIn("7d Remaining", titles)
+        self.assertEqual(rendered["metricsBarValue"], "Ctx 54%")
+
+    def test_metrics_bar_fallback_order_and_omission(self):
+        base = {
+            "metrics": [
+                {"title": "5h Remaining", "formattedValue": "82%"},
+                {"title": "7d Remaining", "formattedValue": "46%"},
+            ]
+        }
+        settings = {
+            "metricsBar": "context", "showFiveHour": True,
+            "showWeekly": True, "showResetTimes": True,
+        }
+        self.assertEqual(
+            HOOK.apply_settings_to_snapshot(base, settings)["metricsBarValue"], "5h 82%"
+        )
+        empty = HOOK.apply_settings_to_snapshot({"metrics": []}, settings)
+        self.assertNotIn("metricsBarValue", empty)
 
     def test_fifo_transcript_does_not_block(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -418,7 +580,7 @@ class HookTests(unittest.TestCase):
             old_process.communicate("{}", timeout=5)
             snapshot = json.loads(out.read_text())
             self.assertEqual(snapshot["observedAt"], 2000)
-            metric = next(item for item in snapshot["metrics"] if item["title"] == "7d")
+            metric = next(item for item in snapshot["metrics"] if item["title"] == "7d Remaining")
             self.assertEqual(metric["formattedValue"], "90%")
 
     def test_foreign_json_is_unchanged(self):
@@ -483,7 +645,7 @@ class HookTests(unittest.TestCase):
             os.environ,
             {"RUNCAT_HOOK_DEADLINE": "999", "RUNCAT_APP_SERVER_TIMEOUT": "999"},
         ):
-            hook_budget, account_timeout, _, _ = HOOK.runtime_config()
+            hook_budget, account_timeout, _, _, _ = HOOK.runtime_config()
         self.assertEqual(hook_budget, HOOK.MAX_HOOK_BUDGET_SECONDS)
         self.assertEqual(account_timeout, HOOK.MAX_ACCOUNT_TIMEOUT_SECONDS)
         for raw in ("nan", "inf", "-1", "0", "1e999"):

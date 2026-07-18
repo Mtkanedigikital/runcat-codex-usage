@@ -18,6 +18,10 @@ from pathlib import Path
 
 
 METHOD = "account/rateLimits/read"
+FIVE_HOUR_MINUTES = 5 * 60
+# Five-hour buckets should stay close to the documented period. A 30-minute
+# tolerance accepts minor server-side variation without confusing other windows.
+FIVE_HOUR_TOLERANCE_MINUTES = 30
 SEVEN_DAY_MINUTES = 7 * 24 * 60
 # Codex has historically reported rolling weekly windows with small duration
 # variations. Accept only 6-8 day windows, then choose the closest to 10080 min.
@@ -160,76 +164,118 @@ def value(mapping, camel_name, snake_name):
     return mapping.get(snake_name)
 
 
+def first_value(mapping, *names):
+    if not isinstance(mapping, dict):
+        return None
+    for name in names:
+        if name in mapping:
+            return mapping.get(name)
+    return None
+
+
 def snapshot_limit_id(snapshot):
     limit_id = value(snapshot, "limitId", "limit_id")
     return limit_id if isinstance(limit_id, str) else None
 
 
-def seven_day_window(snapshot):
-    """Choose the primary/secondary window closest to seven days within +/-1 day."""
+def window_for_duration(snapshot, target_minutes, tolerance_minutes):
+    """Choose the closest valid primary/secondary window in a narrow duration range."""
     candidates = []
     for key in ("primary", "secondary"):
         window = snapshot.get(key) if isinstance(snapshot, dict) else None
         if not isinstance(window, dict):
             continue
-        minutes = value(window, "windowDurationMins", "window_minutes")
-        used = value(window, "usedPercent", "used_percent")
+        minutes = first_value(
+            window, "windowDurationMins", "window_duration_mins", "window_minutes"
+        )
+        used = first_value(window, "usedPercent", "used_percent")
         if isinstance(minutes, bool) or not isinstance(minutes, (int, float)):
             continue
         if isinstance(used, bool) or not isinstance(used, (int, float)):
             continue
         if not math.isfinite(float(minutes)) or not math.isfinite(float(used)):
             continue
-        distance = abs(float(minutes) - SEVEN_DAY_MINUTES)
-        if distance <= SEVEN_DAY_TOLERANCE_MINUTES:
+        if not 0.0 <= float(used) <= 100.0:
+            continue
+        distance = abs(float(minutes) - target_minutes)
+        if distance <= tolerance_minutes:
             candidates.append((distance, key, window, minutes, used))
     if not candidates:
         return None
     _, _, window, minutes, used = min(candidates, key=lambda item: item[:2])
-    resets_at = value(window, "resetsAt", "resets_at")
+    resets_at = first_value(window, "resetsAt", "resets_at")
     if (
         isinstance(resets_at, bool)
         or not isinstance(resets_at, (int, float))
         or not math.isfinite(float(resets_at))
+        or float(resets_at) < 0.0
     ):
         resets_at = None
     return {
         "window_minutes": int(round(float(minutes))),
-        "used_percent": int(round(max(0.0, min(float(used), 100.0)))),
-        "remaining_percent": int(round(max(0.0, min(100.0 - float(used), 100.0)))),
+        "used_percent": int(round(float(used))),
+        "remaining_percent": int(round(100.0 - float(used))),
         "resets_at": int(resets_at) if resets_at is not None else None,
     }
 
 
+def codex_windows(snapshot):
+    """Select the five-hour and weekly windows independently, regardless of field order."""
+    selected = {}
+    five_hour = window_for_duration(
+        snapshot, FIVE_HOUR_MINUTES, FIVE_HOUR_TOLERANCE_MINUTES
+    )
+    weekly = window_for_duration(
+        snapshot, SEVEN_DAY_MINUTES, SEVEN_DAY_TOLERANCE_MINUTES
+    )
+    if five_hour is not None:
+        selected["five_hour"] = five_hour
+    if weekly is not None:
+        selected["weekly"] = weekly
+    return selected
+
+
 def select_account_usage(result):
-    """Select only the Codex bucket; never relabel another bucket as weekly Codex."""
+    """Select only Codex windows; never relabel another rate-limit bucket."""
     by_limit_id = value(result, "rateLimitsByLimitId", "rate_limits_by_limit_id")
     legacy = value(result, "rateLimits", "rate_limits")
 
     if isinstance(by_limit_id, dict) and by_limit_id:
         codex = by_limit_id.get("codex")
         if isinstance(codex, dict):
-            window = seven_day_window(codex)
-            if window is not None:
-                window.update({"source": "app-server", "method": METHOD, "limit_id": "codex"})
-                return window
+            windows = codex_windows(codex)
+            if windows:
+                return {
+                    "source": "app-server",
+                    "method": METHOD,
+                    "limit_id": "codex",
+                    **windows,
+                }
         # A populated multi-bucket response is authoritative. The legacy view is
         # considered only when it explicitly identifies itself as the Codex bucket.
         if isinstance(legacy, dict) and snapshot_limit_id(legacy) == "codex":
-            window = seven_day_window(legacy)
-            if window is not None:
-                window.update({"source": "app-server", "method": METHOD, "limit_id": "codex"})
-                return window
+            windows = codex_windows(legacy)
+            if windows:
+                return {
+                    "source": "app-server",
+                    "method": METHOD,
+                    "limit_id": "codex",
+                    **windows,
+                }
         raise AppServerError
 
     if isinstance(legacy, dict):
         legacy_id = snapshot_limit_id(legacy)
         if legacy_id not in (None, "codex"):
             raise AppServerError
-        window = seven_day_window(legacy)
-        if window is not None:
-            window.update({"source": "app-server", "method": METHOD, "limit_id": legacy_id or "codex"})
-            return window
+        windows = codex_windows(legacy)
+        if windows:
+            return {
+                "source": "app-server",
+                "method": METHOD,
+                "limit_id": legacy_id or "codex",
+                **windows,
+            }
     raise AppServerError
 
 
