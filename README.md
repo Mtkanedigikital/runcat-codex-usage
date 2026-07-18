@@ -1,59 +1,411 @@
 # RunCat Codex Usage
 
-[日本語](#日本語) | [English](#english)
+English | [日本語](#日本語)
+
+# English
+
+This project provides a macOS Stop hook and periodic launchd refresh that display Codex CLI usage information in RunCat Neo. The Stop hook updates all available fields after a Codex response; the optional LaunchAgent refreshes AccountUsage every 10 minutes while Codex is idle.
+
+This is an independent, unofficial project. It is not affiliated with, endorsed by, or officially supported by OpenAI, Codex, RunCat Neo, or the RunCat Neo developers. It has been tested with Codex CLI `v0.144.5`, but internal app-server or transcript changes may break it. Use it at your own risk.
+
+The default card shows every available row:
+
+- `Model`: model name from the Codex Stop hook input
+- `Context Used`: context usage calculated from the final transcript `token_count`; it may not exactly match `/status`
+- `5h Remaining`: remaining capacity in the Codex approximately five-hour window
+- `5h Reset`: five-hour reset time in JST
+- `7d Remaining`: remaining capacity in the Codex approximately seven-day window
+- `7d Reset`: weekly reset time in JST
+- `Source`: `app-server` or `transcript fallback`
+
+Both 5h and 7d values are remaining capacity, not consumed usage. Unavailable values are omitted instead of being fabricated.
+
+## Documentation
+
+- [MIT License](LICENSE)
+- [Contributing Guide](CONTRIBUTING.md)
+- [Security Policy](SECURITY.md)
+
+## File Layout
+
+- `runcat-account-usage.py`: securely queries `account/rateLimits/read`, selects only the Codex bucket, and identifies 5h and 7d windows by duration
+- `runcat_config.py`: validates, reads, atomically saves, and applies settings; it also implements the settings CLI and macOS dialog flow
+- `runcat-configure`: installed launcher for the external settings UI
+- `runcat-hook.py`: reads the Stop hook input and transcript, then safely updates RunCat JSON
+- `runcat-refresh.py`: periodically refreshes AccountUsage while preserving the latest Model and Context
+- `scripts/configure.sh`: launches the installed or workspace settings UI
+- `scripts/install.sh`: tests, backs up, atomically installs, and verifies runtime files
+- `scripts/verify.sh`: read-only verification of runtime copies, settings, hooks, RunCat JSON, and residual processes
+- `scripts/uninstall.sh`: backs up and removes runtime files while preserving user data unless `--purge-data` is explicit
+- `scripts/install-launchd.sh`, `scripts/verify-launchd.sh`, `scripts/uninstall-launchd.sh`: dedicated LaunchAgent lifecycle tools
+- `launchd/com.mtkanedigikital.runcat-codex-usage.plist.template`: LaunchAgent template without user-specific paths
+- `test_runcat_usage.py`, `test_runcat_refresh.py`, `test_runcat_config.py`: Python tests
+- `tests/test-install-scripts.sh`, `tests/test-launchd-scripts.sh`: shell integration tests
+- `AGENTS.md`, `CONTRIBUTING.md`, `SECURITY.md`: English-only public project guidance
+
+The repository workspace is the source of truth. Files under `$HOME/.codex` are runtime copies and are not tracked by Git.
+
+## Requirements
+
+- macOS
+- Python 3.9 or later
+- Codex CLI, already signed in
+- RunCat Neo
+- Git
+
+Only the Python standard library and built-in macOS tools are used. Xcode, third-party Python packages, and a local web server are not required.
+
+## Quick Installation
+
+### 1. Clone the repository
+
+```sh
+git clone https://github.com/Mtkanedigikital/runcat-codex-usage.git
+cd runcat-codex-usage
+```
+
+### 2. Add the Stop hook to `hooks.json`
+
+> [!WARNING]
+> Do not overwrite all of `$HOME/.codex/hooks.json`. Preserve existing settings and merge this Stop hook into `hooks`.
+
+```json
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.codex/runcat-hook.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+### 3. Install runtime files
+
+```sh
+./scripts/install.sh
+```
+
+The installer does not modify `hooks.json` or overwrite the settings file.
+
+### 4. Complete one normal Codex CLI response
+
+Complete a normal prompt so the Stop hook runs. `/status` alone may not run the Stop hook. The hook creates `$HOME/.codex/runcat-usage.json`.
+
+### 5. Register the JSON with RunCat Neo
+
+Register this path as a local JSON Custom Metric:
+
+```text
+$HOME/.codex/runcat-usage.json
+```
+
+### 6. Verify the installation
+
+```sh
+./scripts/verify.sh
+```
+
+### 7. Enable 10-minute refreshes (optional)
+
+```sh
+./scripts/install-launchd.sh
+./scripts/verify-launchd.sh
+```
+
+The LaunchAgent label is `com.mtkanedigikital.runcat-codex-usage`; `RunAtLoad=true` and `StartInterval=600` remain fixed.
+
+### 8. Open settings (optional)
+
+```sh
+./scripts/configure.sh
+```
+
+The English-only external UI supports Metrics Bar selection, visibility toggles, Apply, Reset to Defaults, Refresh Now, Open RunCat JSON, and Cancel. RunCat Neo Custom Metrics does not currently provide a supported card action for opening this UI, so there is no in-card Settings button.
+
+## AccountUsage Selection and Safety
+
+The helper starts the signed-in `codex app-server` over stdio and calls `account/rateLimits/read`. It never directly reads tokens or `$HOME/.codex/auth.json`.
+
+Only the Codex bucket is eligible. `primary` and `secondary` do not define the period: each valid window is classified by `windowDurationMins`, `window_duration_mins`, or the compatible snake-case value. The closest 5h candidate within 300 +/- 30 minutes and the closest 7d candidate within 10080 +/- 1440 minutes are selected independently. This keeps the existing 6-to-8-day weekly compatibility range while preventing unrelated periods from being selected. If one period is invalid or unavailable, the other remains usable.
+
+Boolean, non-numeric, NaN, Infinity, out-of-range `usedPercent`, invalid duration, and invalid `resetsAt` values are rejected. An invalid reset omits only its Reset row. Raw AccountUsage payloads, app-server stderr, credentials, email addresses, session IDs, and exception text are not saved or logged.
+
+The implementation also preserves:
+
+- absolute hook deadlines and helper/app-server process-group cleanup
+- bounded regular-file transcript parsing
+- atomic JSON replacement and `fcntl.flock` coordination
+- quality ordering (`app-server > transcript fallback > no data`) and observation-time checks
+- protection against foreign JSON, symlinks, incorrect owners, and unsafe permissions
+- settings re-read while holding the output lock so stale hook or refresh work cannot roll back a newer setting
+
+## RunCat JSON Format
+
+The format remains `producerVersion=2`. The new rows are additive, existing owned version 2 snapshots migrate safely on the next hook or refresh, and foreign JSON is still rejected; no version increase is required.
+
+```json
+{
+  "title": "Codex",
+  "symbol": "camera.aperture",
+  "producer": "runcat-codex-usage",
+  "producerVersion": 2,
+  "dataQuality": "app-server",
+  "observedAt": 1700000000.0,
+  "metrics": [
+    {"title": "Model", "formattedValue": "gpt-example"},
+    {"title": "Context Used", "formattedValue": "54%", "normalizedValue": 0.54},
+    {"title": "5h Remaining", "formattedValue": "82%", "normalizedValue": 0.82},
+    {"title": "5h Reset", "formattedValue": "20:15 JST"},
+    {"title": "7d Remaining", "formattedValue": "46%", "normalizedValue": 0.46},
+    {"title": "7d Reset", "formattedValue": "Jul 23 14:37 JST"},
+    {"title": "Source", "formattedValue": "app-server"}
+  ],
+  "metricsBarValue": "Ctx 54%",
+  "lastUpdatedDate": "2026-01-01T00:00:00Z"
+}
+```
+
+## Settings
+
+The optional settings file is `$HOME/.codex/runcat-codex-usage-config.json`. If it is absent, broken, unsafe, or contains invalid known values, safe defaults are used. Unknown keys are ignored for forward compatibility. Saves use mode `0600`, a dedicated lock, and atomic replacement.
+
+```json
+{
+  "metricsBar": "context",
+  "showFiveHour": true,
+  "showWeekly": true,
+  "showResetTimes": true
+}
+```
+
+`metricsBar` accepts only `context`, `five_hour`, or `weekly`. The short bar values are `Ctx 54%`, `5h 82%`, and `7d 46%`; automatic switching and language settings are not implemented.
+
+If the selected value is unavailable, fallback order is:
+
+1. selected value
+2. Context
+3. 5h
+4. 7d
+5. omit `metricsBarValue` when none is available
+
+Every fallback retains its `Ctx`, `5h`, or `7d` prefix so its meaning never changes silently. Hidden windows are not eligible until shown again.
+
+The UI saves through `runcat_config.py`, never constructs JSON in shell or AppleScript, and runs one safe refresh after Apply or Reset to Defaults. Cancel makes no change. Open RunCat JSON accepts only an existing user-owned regular file. The UI does not listen on a network port, start HTTP, evaluate user input as shell, or provide arbitrary command execution.
+
+The same settings can be applied non-interactively:
+
+```sh
+$HOME/.codex/runcat_config.py set \
+  --metrics-bar context \
+  --show-five-hour true \
+  --show-weekly true \
+  --show-reset-times true
+```
+
+## Tests
+
+Run the normal Python checks:
+
+```sh
+python3 -m py_compile runcat-account-usage.py runcat_config.py \
+  runcat-hook.py runcat-refresh.py test_runcat_usage.py \
+  test_runcat_refresh.py test_runcat_config.py test_readme.py
+PYTHONDONTWRITEBYTECODE=1 PYTHONWARNINGS=error::ResourceWarning \
+  python3 -m unittest -v test_runcat_usage.py test_runcat_refresh.py \
+  test_runcat_config.py test_readme.py
+```
+
+Verify with macOS system Python 3.9 while keeping cache outside the workspace:
+
+```sh
+PYTHONPYCACHEPREFIX=/private/tmp/runcat-pycache39 \
+  /usr/bin/python3 -m py_compile \
+  runcat-account-usage.py runcat_config.py runcat-hook.py \
+  runcat-refresh.py test_runcat_usage.py test_runcat_refresh.py \
+  test_runcat_config.py test_readme.py
+
+PYTHONPYCACHEPREFIX=/private/tmp/runcat-pycache39 \
+PYTHONWARNINGS=error::ResourceWarning \
+  /usr/bin/python3 -m unittest -v test_runcat_usage.py \
+  test_runcat_refresh.py test_runcat_config.py test_readme.py
+```
+
+Run shell checks and integration tests:
+
+```sh
+/bin/bash -n scripts/*.sh tests/*.sh runcat-configure
+/bin/bash tests/test-install-scripts.sh
+/bin/bash tests/test-launchd-scripts.sh
+git diff --check
+```
+
+## Installation, Verification, and Updates
+
+`install.sh` runs all preflight tests before changing `$HOME/.codex`. It atomically installs five mode-`0700` runtime files, backs up replaced files and an existing settings file, verifies SHA-256 equality, supports spaces in `HOME`, and is idempotent. It neither creates nor overwrites the settings file.
+
+```sh
+./scripts/install.sh --dry-run
+./scripts/install.sh
+./scripts/verify.sh
+```
+
+Backups use this location:
+
+```text
+$HOME/.codex/backups/runcat-codex-usage/YYYYmmdd-HHMMSS/
+```
+
+`verify.sh` is read-only. It validates runtime SHA-256 and mode, the Stop hook command and 5-second timeout, safe settings, RunCat schema and version, and absence of residual processes without printing credentials, complete JSON, or usage values. `hooks.json` is never changed automatically.
+
+## 10-Minute AccountUsage Refresh
+
+Install or verify the LaunchAgent only with the dedicated scripts:
+
+```sh
+./scripts/install-launchd.sh
+./scripts/verify-launchd.sh
+```
+
+The tracked plist template contains no user-specific paths. Installation fills the current absolute paths, runs `plutil -lint`, atomically installs the plist, and uses `launchctl bootstrap` and `launchctl kickstart -k`. The refresh reads neither transcripts nor Stop payloads; it updates available AccountUsage rows and preserves the latest Model and Context. It does not create a missing RunCat JSON or overwrite foreign JSON.
+
+Preview LaunchAgent operations without changes:
+
+```sh
+./scripts/install-launchd.sh --dry-run
+./scripts/uninstall-launchd.sh --dry-run
+```
+
+Remove only the LaunchAgent while preserving runtime files and user data:
+
+```sh
+./scripts/uninstall-launchd.sh
+```
+
+## Uninstallation
+
+If the LaunchAgent is installed, remove it first. Normal uninstall backs up and removes the five runtime files and installed settings launcher, but retains settings, RunCat JSON, locks, logs, `hooks.json`, and the workspace.
+
+```sh
+./scripts/uninstall-launchd.sh
+./scripts/uninstall.sh
+```
+
+Use `--purge-data` only to back up and then remove settings, RunCat JSON, their locks, and the account helper log as well:
+
+```sh
+./scripts/uninstall.sh --purge-data
+```
+
+Preview either mode:
+
+```sh
+./scripts/uninstall.sh --dry-run
+./scripts/uninstall.sh --dry-run --purge-data
+```
+
+## Restoring from a Backup
+
+Use the timestamp reported by the scripts. In a normal environment where `CODEX_HOME` is not set:
+
+```sh
+CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"
+BACKUP_TIMESTAMP="YYYYmmdd-HHMMSS"
+
+install -m 700 \
+  "$CODEX_HOME/backups/runcat-codex-usage/$BACKUP_TIMESTAMP/runcat-account-usage.py" \
+  "$CODEX_HOME/runcat-account-usage.py"
+install -m 700 \
+  "$CODEX_HOME/backups/runcat-codex-usage/$BACKUP_TIMESTAMP/runcat_config.py" \
+  "$CODEX_HOME/runcat_config.py"
+install -m 700 \
+  "$CODEX_HOME/backups/runcat-codex-usage/$BACKUP_TIMESTAMP/runcat-configure" \
+  "$CODEX_HOME/runcat-configure"
+install -m 700 \
+  "$CODEX_HOME/backups/runcat-codex-usage/$BACKUP_TIMESTAMP/runcat-hook.py" \
+  "$CODEX_HOME/runcat-hook.py"
+install -m 700 \
+  "$CODEX_HOME/backups/runcat-codex-usage/$BACKUP_TIMESTAMP/runcat-refresh.py" \
+  "$CODEX_HOME/runcat-refresh.py"
+```
+
+Restore settings or other purged data to the original relative location with `cp -p`. Run `./scripts/verify.sh` after recovery.
+
+## Compatibility Notes
+
+Codex app-server, `account/rateLimits/read`, Stop hook input, and transcript formats may change. Revalidate the generated schema and all tests after a Codex CLI update. Retrieval failure preserves an existing valid higher-quality JSON.
+
+The LaunchAgent runs in the signed-in user's GUI domain and may not run exactly every 10 minutes during sleep or logout. The external settings UI depends on standard macOS AppleScript dialogs. An in-card Settings button remains deferred because RunCat Neo Custom Metrics has no supported action field; implementing one requires a future RunCat Neo change and is not claimed here.
+
+## Acknowledgements
+
+This project uses the Custom Metrics feature provided by [RunCat Neo](https://github.com/runcat-dev/RunCatNeo). Thanks to its authors and developers for RunCat Neo and the documented Custom Metrics interface.
+
+RunCat Neo is a separate project distributed under the Apache License 2.0. This repository is an independent, unofficial integration and does not imply support, approval, or recommendation by the RunCat Neo developers, OpenAI, or Codex.
+
+---
 
 # 日本語
 
-RunCat NeoへCodex CLIの利用状況を表示するための、macOS向けStopフックおよびlaunchd定期更新実装です。Stopフックは操作直後に全項目を更新し、LaunchAgentはCodexを操作していない間も10分ごとにAccountUsageだけを更新します。
+[English](#english) | 日本語
 
-これは非公式プロジェクトであり、OpenAI、Codex、RunCat Neoの公式プロジェクトではありません。Codex CLI `v0.144.5`で動作確認していますが、app-serverやトランスクリプトの内部形式変更により動作しなくなる可能性があります。利用は自己責任でお願いします。
+このプロジェクトは、Codex CLIの利用状況をRunCat Neoに表示するmacOS向けStopフックとlaunchd定期更新を提供します。StopフックはCodexの応答後に取得できる全項目を更新し、任意のLaunchAgentはCodex未操作中も10分ごとにAccountUsageを更新します。
 
-表示する主な情報は次のとおりです。
+これは独立した非公式プロジェクトです。OpenAI、Codex、RunCat Neo、RunCat Neo開発者との提携、承認、公式サポートはありません。Codex CLI `v0.144.5`で動作確認していますが、app-serverやトランスクリプトの内部変更により動作しなくなる可能性があります。利用は自己責任でお願いします。
 
-- `Model`: Codex Stopフックの入力に含まれるモデル名
-- `Context`: Stopフックから渡されたトランスクリプト末尾の`token_count`イベントから算出したコンテキスト使用率。トランスクリプト由来のため、`/status`と完全一致しない場合があります
-- `7d`: `codex app-server`の`account/rateLimits/read`から取得したCodex週次枠の残量。使用量ではなく残量を表示します
-- `Reset`: 週次枠のリセット日時（JST）
-- `Source`: `app-server`または`transcript fallback`の取得元
+初期設定のカードは、取得できた次の行を表示します。
+
+- `Model`: Codex Stopフック入力のモデル名
+- `Context Used`: トランスクリプト最後の`token_count`から算出するコンテキスト使用率。`/status`と完全に一致しない場合があります
+- `5h Remaining`: Codexの約5時間枠の残量
+- `5h Reset`: 5時間枠のリセット時刻（JST）
+- `7d Remaining`: Codexの約7日間枠の残量
+- `7d Reset`: 週次枠のリセット時刻（JST）
+- `Source`: `app-server`または`transcript fallback`
+
+5hと7dはどちらも使用済み率ではなく残量です。取得できない値は虚偽の値を表示せず、行自体を省略します。
 
 ## ドキュメント
 
 - [MIT License](LICENSE)
-- [コントリビューションガイド](CONTRIBUTING.md)
-- [セキュリティポリシー](SECURITY.md)
+- [Contributing Guide](CONTRIBUTING.md)
+- [Security Policy](SECURITY.md)
 
 ## ファイル構成
 
-- `runcat-account-usage.py`: Codex app-serverをJSON-RPC/JSONLで起動し、`account/rateLimits/read`からCodexの7日枠だけを選択するhelper
-- `runcat-hook.py`: Stopフック入力とトランスクリプトを読み、RunCat Neo用JSONを安全に更新するhook本体
-- `runcat-refresh.py`: 既存JSONのModelとContextを保持し、AccountUsage由来の7d、Reset、Sourceだけを定期更新するlaunchd用処理
-- `test_runcat_usage.py`: 正常系、timeout、プロセス回収、FIFO、巨大トランスクリプト、並列更新、symlink、JSON-RPC検証などのテスト
-- `test_runcat_refresh.py`: Model/Context保持、foreign JSON、障害時不変、Stopフックとの並列更新などのテスト
-- `scripts/install.sh`: テスト、既存ファイルのバックアップ、原子的なインストール、配置後検証
-- `scripts/verify.sh`: 実装、実行コピー、hooks、RunCat JSON、残存プロセスのread-only検証
-- `scripts/uninstall.sh`: 実行コピーのバックアップと削除。明示指定時のみRunCatデータも削除
-- `scripts/install-launchd.sh`: 現在ユーザー用plistの生成、lint、bootstrap、kickstart、初回更新確認
-- `scripts/verify-launchd.sh`: plist、登録状態、10分間隔、最終終了状態、JSON、残存プロセスの検証
-- `scripts/uninstall-launchd.sh`: LaunchAgentのbootoutとplist削除。RunCatデータと実行コピーは保持
+- `runcat-account-usage.py`: `account/rateLimits/read`を安全に呼び出し、Codex bucketだけを対象にdurationから5hと7dを識別
+- `runcat_config.py`: 設定の検証、読込み、原子的保存、適用、設定CLI、macOSダイアログを実装
+- `runcat-configure`: 外部設定UIのインストール済みランチャー
+- `runcat-hook.py`: Stopフック入力とトランスクリプトを読み、RunCat JSONを安全に更新
+- `runcat-refresh.py`: 最新のModelとContextを保持してAccountUsageを定期更新
+- `scripts/configure.sh`: インストール済みまたはworkspaceの設定UIを起動
+- `scripts/install.sh`: テスト、バックアップ、原子的配置、検証
+- `scripts/verify.sh`: 実行コピー、設定、hooks、RunCat JSON、残存プロセスのread-only検証
+- `scripts/uninstall.sh`: バックアップ後に実行ファイルを削除。`--purge-data`明示時以外はユーザーデータを保持
+- `scripts/install-launchd.sh`, `scripts/verify-launchd.sh`, `scripts/uninstall-launchd.sh`: LaunchAgent専用ライフサイクルツール
 - `launchd/com.mtkanedigikital.runcat-codex-usage.plist.template`: ユーザー固有パスを含まないLaunchAgentテンプレート
-- `tests/test-install-scripts.sh`: 空白を含む一時HOMEを使った配置スクリプト統合テスト
-- `tests/test-launchd-scripts.sh`: plistテンプレート、生成lint、dry-run非変更の統合テスト
-- `AGENTS.md`: このworkspaceで作業するエージェント向けの言語指定
-- `LICENSE`: MIT License
-- `CONTRIBUTING.md`: 開発・テスト・機密情報の取り扱い
-- `SECURITY.md`: 脆弱性報告時の注意事項
+- `test_runcat_usage.py`, `test_runcat_refresh.py`, `test_runcat_config.py`: Pythonテスト
+- `tests/test-install-scripts.sh`, `tests/test-launchd-scripts.sh`: shell統合テスト
+- `AGENTS.md`, `CONTRIBUTING.md`, `SECURITY.md`: 英語のみの公開プロジェクトガイド
 
-このworkspaceを実装の正本とします。`$HOME/.codex`配下のファイルは実行用コピーであり、Git管理しません。
+リポジトリworkspaceを正本とします。`$HOME/.codex`配下は実行コピーであり、Git管理しません。
 
 ## 必要環境
 
 - macOS
 - Python 3.9以降
-- Codex CLI（ログイン済みであること）
+- ログイン済みCodex CLI
 - RunCat Neo
 - Git
 
-Python標準ライブラリだけを使用します。
+Python標準ライブラリとmacOS標準ツールだけを使用します。Xcode、外部Pythonパッケージ、ローカルWebサーバーは不要です。
 
 ## 最短インストール
 
@@ -67,7 +419,7 @@ cd runcat-codex-usage
 ### 2. `hooks.json`へStopフックを追加
 
 > [!WARNING]
-> `$HOME/.codex/hooks.json`全体を上書きしないでください。既存の設定を保持したまま、次のStopフックを`hooks`へmergeしてください。
+> `$HOME/.codex/hooks.json`全体を上書きしないでください。既存設定を保持し、次のStopフックを`hooks`へmergeします。
 
 ```json
 {
@@ -93,62 +445,63 @@ cd runcat-codex-usage
 ./scripts/install.sh
 ```
 
+インストーラーは`hooks.json`を変更せず、設定ファイルも上書きしません。
+
 ### 4. Codex CLIで通常の応答を1回完了
 
-通常のプロンプトを1回完了させ、Stopフックを実行します。`/status`だけではStopフックが実行されない場合があります。Stopフックの完了後に`$HOME/.codex/runcat-usage.json`が生成されます。
+通常のプロンプトを完了し、Stopフックを実行します。`/status`だけではStopフックが実行されない場合があります。フックは`$HOME/.codex/runcat-usage.json`を作成します。
 
 ### 5. RunCat NeoへJSONを登録
 
-RunCat NeoのCustom Metricsで、次のファイルをローカルJSONのCustom Metricsとして登録します。
+次のパスをローカルJSON Custom Metricとして登録します。
 
 ```text
 $HOME/.codex/runcat-usage.json
 ```
 
-### 6. 動作確認
+### 6. インストールを検証
 
 ```sh
 ./scripts/verify.sh
 ```
 
-### 7. 10分ごとの更新を有効化する（任意）
+### 7. 10分ごとの更新を有効化（任意）
 
 ```sh
 ./scripts/install-launchd.sh
 ./scripts/verify-launchd.sh
 ```
 
-StopフックだけでもCodexの応答終了時に全項目が更新されます。LaunchAgentは、Codexを操作していない間のAccountUsage更新を10分ごとに補完します。LaunchAgentの導入は任意です。
+LaunchAgent Labelは`com.mtkanedigikital.runcat-codex-usage`で、`RunAtLoad=true`と`StartInterval=600`は固定のままです。
 
-### 8. RunCatで表示を確認
+### 8. 設定画面を開く（任意）
 
-- `Model`: Stopフックが受け取ったモデル名
-- `Context`: トランスクリプト由来のコンテキスト使用率
-- `7d`: 週次枠の残量
-- `Reset`: 週次枠のリセット日時（JST）
-- `Source`: 利用率の取得元
+```sh
+./scripts/configure.sh
+```
 
-詳しい手順は、[詳細なインストールと更新](#インストールと更新)、[実運用検証](#実運用検証)、[LaunchAgent](#10分ごとのaccountusage更新)、[アンインストール](#アンインストール)、[バックアップからの復旧](#バックアップからの復旧)を参照してください。
+英語のみの外部UIで、Metrics Bar選択、表示切替、Apply、Reset to Defaults、Refresh Now、Open RunCat JSON、Cancelを操作できます。現行のRunCat Neo Custom MetricsにはこのUIを開く対応済みcard actionがないため、カード内Settingsボタンはありません。
 
-## 設計と安全性
+## AccountUsageの選択と安全性
 
-この実装は認証トークンや`$HOME/.codex/auth.json`を直接読みません。ログイン済みCodex CLIのapp-serverをstdioで起動し、必要な利用率だけを取り出します。app-serverのstderr、認証情報、AccountUsageの生payloadはRunCat JSONやログへ出力せず、AccountUsageのpayloadを外部サービスへ送信しません。
+helperはログイン済み`codex app-server`をstdioで起動し、`account/rateLimits/read`を呼び出します。tokenや`$HOME/.codex/auth.json`は直接読みません。
 
-主な保護機構は次のとおりです。
+Codex bucketだけを対象にします。`primary`と`secondary`は期間を決める名前として使わず、各windowを`windowDurationMins`、`window_duration_mins`、または互換snake-case値から分類します。300 +/- 30分の範囲で5hに最も近い候補、10080 +/- 1440分の範囲で7dに最も近い候補を独立して選びます。これにより、既存の6〜8日の週次互換範囲を保ちながら、無関係の期間を選ぶことを防ぎます。一方が不正または取得不能でも、もう一方は利用できます。
 
-- Stopフック全体に`time.monotonic()`による絶対deadlineを設定し、5秒の外側timeoutより前に終了
-- トランスクリプトは通常ファイルだけを対象にし、末尾の有界範囲だけを解析
-- helperとapp-serverを隔離プロセスグループで管理し、正常終了・異常終了・timeoutのいずれでも終了と回収を実施
-- 出力先と同じディレクトリに一時ファイルを作り、`os.replace`で原子的にJSONを更新
-- 別inodeのlockファイルと`fcntl.flock`で書込み直前だけ排他制御
-- `app-server > transcript fallback > 情報なし`の品質順位と取得時刻を比較し、古い値や低品質値による上書きを防止
-- launchd refreshも同じlock、品質順位、取得時刻判定を使い、書込み直前の最新JSONからModelとContextを引き継ぐ
-- `producer`と`producerVersion`で出力ファイルを識別し、別用途JSONを上書きしない
-- ログと出力ファイルで通常ファイル、所有者、権限、symlinkを検証
+bool、非数値、NaN、Infinity、範囲外の`usedPercent`、不正duration、不正`resetsAt`は拒否します。Resetだけが不正な場合はそのReset行だけを省略します。AccountUsage生payload、app-server stderr、認証情報、email、session ID、exception本文は保存・ログ出力しません。
+
+次の保護機構も維持します。
+
+- 絶対hook deadlineとhelper/app-serverプロセスグループの終了・回収
+- 通常ファイルのトランスクリプトを有界領域だけ解析
+- 原子的JSON置換と`fcntl.flock`の競合制御
+- 品質順位（`app-server > transcript fallback > no data`）と観測時刻の比較
+- foreign JSON、symlink、所有者不一致、危険な権限の拒否
+- 出力lock保持中の設定再読込みにより、古いhookやrefreshが新しい設定を巻き戻すことを防止
 
 ## RunCat JSON形式
 
-現在の出力形式は`producerVersion=2`です。RunCat Neoが使用するフィールドに、所有識別・品質・観測時刻を加えています。
+形式は`producerVersion=2`のままです。新しい行は追加的で、既存の所有済みversion 2 snapshotは次のhookまたはrefreshで安全に移行でき、foreign JSONは引き続き拒否するため、version増加は不要です。
 
 ```json
 {
@@ -160,148 +513,129 @@ StopフックだけでもCodexの応答終了時に全項目が更新されま�
   "observedAt": 1700000000.0,
   "metrics": [
     {"title": "Model", "formattedValue": "gpt-example"},
-    {"title": "Context", "formattedValue": "25%", "normalizedValue": 0.25},
-    {"title": "7d", "formattedValue": "80%", "normalizedValue": 0.8},
-    {"title": "Reset", "formattedValue": "2026-01-01 00:00 JST"},
+    {"title": "Context Used", "formattedValue": "54%", "normalizedValue": 0.54},
+    {"title": "5h Remaining", "formattedValue": "82%", "normalizedValue": 0.82},
+    {"title": "5h Reset", "formattedValue": "20:15 JST"},
+    {"title": "7d Remaining", "formattedValue": "46%", "normalizedValue": 0.46},
+    {"title": "7d Reset", "formattedValue": "Jul 23 14:37 JST"},
     {"title": "Source", "formattedValue": "app-server"}
   ],
-  "metricsBarValue": "7d 80%",
+  "metricsBarValue": "Ctx 54%",
   "lastUpdatedDate": "2026-01-01T00:00:00Z"
 }
 ```
 
-## テスト
+## 設定
 
-Homebrew Pythonなど、通常の`python3`で実行します。
+任意の設定ファイルは`$HOME/.codex/runcat-codex-usage-config.json`です。未作成、破損、危険なファイル、または既知キーの不正値の場合は、安全な初期値を使います。未知キーは将来互換性のため無視します。保存はmode `0600`、専用lock、原子的置換を使います。
 
-```sh
-python3 -m py_compile runcat-account-usage.py runcat-hook.py runcat-refresh.py \
-  test_runcat_usage.py test_runcat_refresh.py
-PYTHONDONTWRITEBYTECODE=1 PYTHONWARNINGS=error::ResourceWarning \
-  python3 -m unittest -v test_runcat_usage.py test_runcat_refresh.py
+```json
+{
+  "metricsBar": "context",
+  "showFiveHour": true,
+  "showWeekly": true,
+  "showResetTimes": true
+}
 ```
 
-macOS標準Python 3.9でも確認します。`PYTHONPYCACHEPREFIX`はworkspace外への不要なキャッシュ生成を避けるために指定しています。
+`metricsBar`は`context`、`five_hour`、`weekly`のみを受け付けます。短い表示は`Ctx 54%`、`5h 82%`、`7d 46%`です。自動切替と言語設定は実装しません。
+
+選択した値が取得できない場合のfallback順は次のとおりです。
+
+1. 選択した値
+2. Context
+3. 5h
+4. 7d
+5. 利用できる値がなければ`metricsBarValue`を省略
+
+fallback後も`Ctx`、`5h`、`7d`のprefixを保ち、意味が無言で変わらないようにします。非表示のwindowは再表示するまfallback対象になりません。
+
+UIは`runcat_config.py`を通じて保存し、shellやAppleScriptでJSONを組み立てません。ApplyまたはReset to Defaults後に安全なrefreshを1回実行します。Cancelは変更しません。Open RunCat JSONは既存のユーザー所有通常ファイルだけを対象にします。外部listen、HTTP起動、ユーザー入力のshell評価、任意コマンド実行は行いません。
+
+同じ設定を非対話で適用できます。
+
+```sh
+$HOME/.codex/runcat_config.py set \
+  --metrics-bar context \
+  --show-five-hour true \
+  --show-weekly true \
+  --show-reset-times true
+```
+
+## テスト
+
+通常のPython検証を実行します。
+
+```sh
+python3 -m py_compile runcat-account-usage.py runcat_config.py \
+  runcat-hook.py runcat-refresh.py test_runcat_usage.py \
+  test_runcat_refresh.py test_runcat_config.py test_readme.py
+PYTHONDONTWRITEBYTECODE=1 PYTHONWARNINGS=error::ResourceWarning \
+  python3 -m unittest -v test_runcat_usage.py test_runcat_refresh.py \
+  test_runcat_config.py test_readme.py
+```
+
+cacheをworkspace外に置き、macOS標準Python 3.9でも確認します。
 
 ```sh
 PYTHONPYCACHEPREFIX=/private/tmp/runcat-pycache39 \
   /usr/bin/python3 -m py_compile \
-  runcat-account-usage.py runcat-hook.py runcat-refresh.py \
-  test_runcat_usage.py test_runcat_refresh.py
+  runcat-account-usage.py runcat_config.py runcat-hook.py \
+  runcat-refresh.py test_runcat_usage.py test_runcat_refresh.py \
+  test_runcat_config.py test_readme.py
 
 PYTHONPYCACHEPREFIX=/private/tmp/runcat-pycache39 \
 PYTHONWARNINGS=error::ResourceWarning \
-  /usr/bin/python3 -m unittest -v test_runcat_usage.py test_runcat_refresh.py
+  /usr/bin/python3 -m unittest -v test_runcat_usage.py \
+  test_runcat_refresh.py test_runcat_config.py test_readme.py
 ```
 
-配置スクリプトの統合テストも実行します。`verify.sh`がプロセス一覧を確認するため、実行環境によっては`ps`の許可が必要です。
+shell検証と統合テスも実行します。
 
 ```sh
-/bin/bash -n scripts/install.sh scripts/verify.sh scripts/uninstall.sh \
-  scripts/install-launchd.sh scripts/verify-launchd.sh \
-  scripts/uninstall-launchd.sh tests/test-install-scripts.sh \
-  tests/test-launchd-scripts.sh
+/bin/bash -n scripts/*.sh tests/*.sh runcat-configure
 /bin/bash tests/test-install-scripts.sh
 /bin/bash tests/test-launchd-scripts.sh
+git diff --check
 ```
 
-## インストールと更新
+## インストール、検証、更新
 
-workspaceが常に実装の正本です。`install.sh`はworkspace側の構文チェックと全Pythonテストを先に実行し、成功した場合だけ`$HOME/.codex`の実行コピーを更新します。
+`install.sh`は`$HOME/.codex`を変更する前に全preflight testを実行します。mode `0700`の5つの実行ファイルを原子的に配置し、置換対象と既存設定をバックアップし、SHA-256一致を検証します。空白を含む`HOME`に対応し、同じ内容の再実行は変更しません。設定ファイルは作成・上書きしません。
 
 ```sh
+./scripts/install.sh --dry-run
 ./scripts/install.sh
+./scripts/verify.sh
 ```
 
-既存の実行コピーは、更新前に次の形式でバックアップされます。
+バックアップ先は次です。
 
 ```text
 $HOME/.codex/backups/runcat-codex-usage/YYYYmmdd-HHMMSS/
 ```
 
-`runcat-account-usage.py`、`runcat-hook.py`、`runcat-refresh.py`は`0700`で配置されます。同じディレクトリ内の一時ファイルを経由して置換し、配置後にworkspaceとのSHA-256一致を確認します。同じ内容・権限での再実行は安全に終了します。通常の`install.sh`はLaunchAgentの登録やlaunchctl操作を行いません。
-
-変更予定だけを確認する場合は`--dry-run`を使います。事前テストとhooks検証はdry-runでも実行されます。
-
-```sh
-./scripts/install.sh --dry-run
-```
-
-`hooks.json`は自動変更しません。次のStopフックが存在しない場合、`install.sh`は設定例を表示し、実行コピーを変更せず終了します。
-
-```json
-{
-  "hooks": {
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.codex/runcat-hook.py",
-            "timeout": 5
-          }
-        ]
-      }
-    ]
-  }
-}
-```
-
-RunCat Neoには、デフォルト出力先の`$HOME/.codex/runcat-usage.json`をカスタムメトリクスとして指定します。
-
-## 実運用検証
-
-```sh
-./scripts/verify.sh
-```
-
-`verify.sh`はread-onlyで次を確認し、認証情報やJSON全体は表示しません。
-
-- workspaceと実行コピーのSHA-256一致
-- 実行コピーの`0700`権限
-- Stopフックのcommandと5秒timeout
-- RunCat JSONの構文、`producerVersion=2`、品質、表示値、更新日時
-- app-server、helper、hook、refreshの残存プロセスがないこと
-
-LaunchAgentの未登録は通常の`verify.sh`ではエラーにしません。
+`verify.sh`はread-onlyで、実行ファイルのSHA-256とmode、Stopフックのcommandと5秒timeout、設定の安全性、RunCat schemaとversion、残存プロセスがないことを確認します。認証情報、JSON全体、利用率の実値は表示しません。`hooks.json`は自動変更しません。
 
 ## 10分ごとのAccountUsage更新
 
-実行コピーとStopフックを検証した後、LaunchAgentをインストールします。
+LaunchAgentのインストールと検証は専用scriptだけで行います。
 
 ```sh
 ./scripts/install-launchd.sh
-```
-
-次の設定が生成されます。
-
-- Label: `com.mtkanedigikital.runcat-codex-usage`
-- 配置先: `$HOME/Library/LaunchAgents/com.mtkanedigikital.runcat-codex-usage.plist`
-- `RunAtLoad=true`
-- `StartInterval=600`
-- Python: `/usr/bin/python3`
-- refresh: `$HOME/.codex/runcat-refresh.py`の絶対パス
-- Codex CLI: インストール時に検出した`codex`の絶対パス
-- stdout/stderr: `/dev/null`
-
-Git管理するplistテンプレートにはユーザー固有パスを含めません。`install-launchd.sh`が現在ユーザーの絶対パスを埋め、`plutil -lint`、原子的配置、`launchctl bootstrap`、`launchctl kickstart -k`、初回更新確認を行います。再実行時は既存登録を安全にbootoutして再登録します。
-
-定期refreshはトランスクリプトやStop payloadを読みません。有効な既存の`producerVersion=2` JSONがある場合だけ、app-serverのAccountUsageから7d、Reset、Source、`lastUpdatedDate`、`metricsBarValue`と競合制御用メタデータを更新します。ModelとContextは書込み直前の既存JSONから保持します。既存JSONがない、foreign JSONである、またはapp-server取得に失敗した場合は新規作成・上書きしません。
-
-登録状態をread-onlyで確認します。
-
-```sh
 ./scripts/verify-launchd.sh
 ```
 
-plist生成とlaunchctl操作の予定だけを確認する場合は次を使います。
+Git管理のplistテンプレートはユーザー固有パスを含みません。インストール時に現在の絶対パスを入れ、`plutil -lint`、plistの原子的配置、`launchctl bootstrap`、`launchctl kickstart -k`を実行します。refreshはトランスクリプトとStop payloadを読まず、取得できたAccountUsage行を更新し、最新のModelとContextを保持します。RunCat JSONがない場合は作成せず、foreign JSONを上書きしません。
+
+LaunchAgent操作を変更なしで確認します。
 
 ```sh
 ./scripts/install-launchd.sh --dry-run
 ./scripts/uninstall-launchd.sh --dry-run
 ```
 
-LaunchAgentだけを停止・削除し、RunCat JSON、ログ、実行Pythonを保持する場合は次を実行します。
+実行ファイルとユーザーデータを保持し、LaunchAgentだけを削除します。
 
 ```sh
 ./scripts/uninstall-launchd.sh
@@ -309,21 +643,20 @@ LaunchAgentだけを停止・削除し、RunCat JSON、ログ、実行Pythonを�
 
 ## アンインストール
 
-実行コピーだけをバックアップして削除します。workspace、`hooks.json`、RunCat JSON、ログは保持されます。
-
-LaunchAgentが登録済みの場合は、先に`./scripts/uninstall-launchd.sh`を実行してください。通常の`uninstall.sh`は勝手にlaunchctl操作を行わず、登録またはplistを検出すると案内して停止します。
+LaunchAgentがある場合は先に削除します。通常uninstallは5つの実行ファイルとインストール済み設定ランチャーをバックアップ後に削除し、設定、RunCat JSON、lock、log、`hooks.json`、workspaceを保持します。
 
 ```sh
+./scripts/uninstall-launchd.sh
 ./scripts/uninstall.sh
 ```
 
-RunCat JSON、lock、account helperログも削除する場合だけ`--purge-data`を明示します。
+`--purge-data`を指定した場合だけ、設定、RunCat JSON、それぞれのlock、account helper logもバックアップ後に削除します。
 
 ```sh
 ./scripts/uninstall.sh --purge-data
 ```
 
-削除予定だけを確認する場合は次のように実行します。
+どちらの動作も変更なしで確認できます。
 
 ```sh
 ./scripts/uninstall.sh --dry-run
@@ -332,7 +665,7 @@ RunCat JSON、lock、account helperログも削除する場合だけ`--purge-dat
 
 ## バックアップからの復旧
 
-各スクリプトが表示したtimestampのバックアップを指定し、実行コピーを戻します。`CODEX_HOME`を設定していない通常環境では、先に次を設定します。
+scriptが表示したtimestampを使います。`CODEX_HOME`未設定の通常環境では次を実行します。
 
 ```sh
 CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"
@@ -342,6 +675,12 @@ install -m 700 \
   "$CODEX_HOME/backups/runcat-codex-usage/$BACKUP_TIMESTAMP/runcat-account-usage.py" \
   "$CODEX_HOME/runcat-account-usage.py"
 install -m 700 \
+  "$CODEX_HOME/backups/runcat-codex-usage/$BACKUP_TIMESTAMP/runcat_config.py" \
+  "$CODEX_HOME/runcat_config.py"
+install -m 700 \
+  "$CODEX_HOME/backups/runcat-codex-usage/$BACKUP_TIMESTAMP/runcat-configure" \
+  "$CODEX_HOME/runcat-configure"
+install -m 700 \
   "$CODEX_HOME/backups/runcat-codex-usage/$BACKUP_TIMESTAMP/runcat-hook.py" \
   "$CODEX_HOME/runcat-hook.py"
 install -m 700 \
@@ -349,379 +688,16 @@ install -m 700 \
   "$CODEX_HOME/runcat-refresh.py"
 ```
 
-`--purge-data`のバックアップからJSONやログを戻す場合は、元の相対位置へ`cp -p`で戻してください。スクリプトが失敗した場合は表示されたバックアップを使い、復旧後に`./scripts/verify.sh`を実行します。
+設定やその他のpurge済みデータは、`cp -p`で元の相対位置へ戻します。復旧後に`./scripts/verify.sh`を実行します。
 
 ## 互換性上の注意
 
-Codex app-serverとトランスクリプト形式は将来変更される可能性があります。Codex CLI更新後は、生成schema、`account/rateLimits/read`のresponse、Stopフック入力、全テストを再検証してください。取得不能時は、既存の正常な高品質JSONを保持する設計です。
+Codex app-server、`account/rateLimits/read`、Stopフック入力、トランスクリプト形式は変更される可能性があります。Codex CLI更新後は生成schemaと全テストを再検証してください。取得失敗時は、既存の正常な高品質JSONを保持します。
 
-LaunchAgentはログイン中ユーザーのGUIドメインで動作します。ログアウト中やMacのスリープ中には10分間隔どおりに実行されない場合があります。Codex CLIやapp-serverの形式変更後は、Stopフックと定期refreshの両方を再検証してください。
+LaunchAgentはログイン中ユーザーのGUI domainで動作し、スリープ中やログアウト中は正確な10分間隔で動作しない場合があります。外部設定UIはmacOS標準AppleScript dialogに依存します。RunCat Neo Custom Metricsに対応済みaction fieldがないため、カード内Settingsボタンは保留中です。実装には将来のRunCat Neo側変更が必要であり、現時点で実装済みとは記載しません。
 
 ## 謝辞
 
-このプロジェクトは、[RunCat Neo](https://github.com/runcat-dev/RunCatNeo)のCustom Metrics機能を利用しています。RunCat Neoと、公開されたCustom Metricsの仕組みを提供している作者・開発者の皆さまに感謝します。
+このプロジェクトは[RunCat Neo](https://github.com/runcat-dev/RunCatNeo)のCustom Metrics機能を利用しています。RunCat Neoと公開されたCustom Metrics interfaceを提供している作者・開発者の皆さまに感謝します。
 
-RunCat NeoはApache License 2.0の下で提供される別プロジェクトです。このリポジトリは独立した非公式連携であり、RunCat Neo開発者による公式サポート、承認、推奨を示すものではありません。また、OpenAIやCodexの公式プロジェクトでもありません。
-
----
-
-# English
-
-This project provides a macOS Stop hook and a periodic launchd refresh that display Codex CLI usage information in RunCat Neo. The Stop hook refreshes every metric immediately after a Codex response completes, while the LaunchAgent refreshes AccountUsage every 10 minutes even when Codex is idle.
-
-This is an unofficial project. It is not an official project of OpenAI, Codex, or RunCat Neo, and it is not affiliated with, endorsed by, or officially supported by them or by the RunCat Neo developers. It has been tested with Codex CLI `v0.144.5`, but changes to the internal app-server or transcript formats may break it. Use it at your own risk.
-
-The main displayed metrics are:
-
-- `Model`: The model name included in the Codex Stop hook input
-- `Context`: The context usage percentage calculated from the final `token_count` event in the transcript passed to the Stop hook. Because it is transcript-derived, it may not exactly match `/status`
-- `7d`: The remaining percentage of the Codex weekly limit obtained from `account/rateLimits/read` through `codex app-server`. This is remaining capacity, not consumed usage
-- `Reset`: The weekly limit reset time in JST
-- `Source`: The source of the usage data, either `app-server` or `transcript fallback`
-
-## Documentation
-
-- [MIT License](LICENSE)
-- [Contributing Guide](CONTRIBUTING.md)
-- [Security Policy](SECURITY.md)
-
-## File Layout
-
-- `runcat-account-usage.py`: A helper that starts Codex app-server over JSON-RPC/JSONL and selects only the Codex 7-day window from `account/rateLimits/read`
-- `runcat-hook.py`: The main hook that reads the Stop hook input and transcript, then safely updates the RunCat Neo JSON
-- `runcat-refresh.py`: The launchd task that preserves Model and Context from the existing JSON while periodically updating only 7d, Reset, and Source from AccountUsage
-- `test_runcat_usage.py`: Tests for normal operation, timeouts, process reaping, FIFOs, large transcripts, concurrent updates, symlinks, JSON-RPC validation, and related behavior
-- `test_runcat_refresh.py`: Tests for Model/Context preservation, foreign JSON, failure-safe behavior, and concurrent updates with the Stop hook
-- `scripts/install.sh`: Tests, backup of existing files, atomic installation, and post-installation verification
-- `scripts/verify.sh`: Read-only verification of the implementation, installed copies, hooks, RunCat JSON, and residual processes
-- `scripts/uninstall.sh`: Backup and removal of installed copies; RunCat data is removed only when explicitly requested
-- `scripts/install-launchd.sh`: Generation, linting, bootstrap, kickstart, and initial refresh verification of the current user's plist
-- `scripts/verify-launchd.sh`: Verification of the plist, registration, 10-minute interval, last exit status, JSON, and residual processes
-- `scripts/uninstall-launchd.sh`: LaunchAgent bootout and plist removal while preserving RunCat data and installed Python files
-- `launchd/com.mtkanedigikital.runcat-codex-usage.plist.template`: LaunchAgent template without user-specific paths
-- `tests/test-install-scripts.sh`: Installation-script integration tests using a temporary HOME containing spaces
-- `tests/test-launchd-scripts.sh`: Integration tests for the plist template, generated plist linting, and non-mutating dry runs
-- `AGENTS.md`: Language instructions for agents working in this workspace
-- `LICENSE`: MIT License
-- `CONTRIBUTING.md`: Development, testing, and handling of sensitive information
-- `SECURITY.md`: Guidance for reporting vulnerabilities
-
-This workspace is the source of truth for the implementation. Files under `$HOME/.codex` are runtime copies and are not tracked by Git.
-
-## Requirements
-
-- macOS
-- Python 3.9 or later
-- Codex CLI, already signed in
-- RunCat Neo
-- Git
-
-Only the Python standard library is used.
-
-## Quick Installation
-
-### 1. Clone the repository
-
-```sh
-git clone https://github.com/Mtkanedigikital/runcat-codex-usage.git
-cd runcat-codex-usage
-```
-
-### 2. Add the Stop hook to `hooks.json`
-
-> [!WARNING]
-> Do not overwrite the entire `$HOME/.codex/hooks.json` file. Preserve the existing configuration and merge the following Stop hook into `hooks`.
-
-```json
-{
-  "hooks": {
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.codex/runcat-hook.py",
-            "timeout": 5
-          }
-        ]
-      }
-    ]
-  }
-}
-```
-
-### 3. Install the runtime files
-
-```sh
-./scripts/install.sh
-```
-
-### 4. Complete one normal Codex CLI response
-
-Complete one normal prompt so that the Stop hook runs. Using `/status` alone may not trigger the Stop hook. After the Stop hook completes, `$HOME/.codex/runcat-usage.json` is created.
-
-### 5. Register the JSON with RunCat Neo
-
-In RunCat Neo Custom Metrics, register the following file as a local JSON Custom Metric:
-
-```text
-$HOME/.codex/runcat-usage.json
-```
-
-### 6. Verify the installation
-
-```sh
-./scripts/verify.sh
-```
-
-### 7. Enable 10-minute refreshes (optional)
-
-```sh
-./scripts/install-launchd.sh
-./scripts/verify-launchd.sh
-```
-
-The Stop hook alone updates all metrics whenever a Codex response completes. The LaunchAgent supplements this by refreshing AccountUsage every 10 minutes while Codex is idle. Installing the LaunchAgent is optional.
-
-### 8. Check the RunCat display
-
-- `Model`: Model name received by the Stop hook
-- `Context`: Transcript-derived context usage percentage
-- `7d`: Remaining percentage of the weekly limit
-- `Reset`: Weekly limit reset time in JST
-- `Source`: Source of the usage data
-
-For more information, see [Detailed Installation and Updates](#installation-and-updates), [Runtime Verification](#runtime-verification), [LaunchAgent](#10-minute-accountusage-refresh), [Uninstallation](#uninstallation), and [Restoring from a Backup](#restoring-from-a-backup).
-
-## Design and Security
-
-This implementation does not directly read authentication tokens or `$HOME/.codex/auth.json`. It starts the signed-in Codex CLI app-server over stdio and extracts only the required usage values. It does not write app-server stderr, credentials, or raw AccountUsage payloads to the RunCat JSON or logs, and it does not send AccountUsage payloads to external services.
-
-The main safeguards are:
-
-- An absolute deadline based on `time.monotonic()` covers the entire Stop hook and finishes before the outer 5-second timeout
-- Only regular transcript files are accepted, and only a bounded tail section is parsed
-- The helper and app-server run in isolated process groups and are terminated and reaped after success, failure, or timeout
-- A temporary file is created in the output directory and atomically replaces the JSON with `os.replace`
-- A lock file on a separate inode and `fcntl.flock` provide exclusive access only immediately before writing
-- Quality ordering (`app-server > transcript fallback > no data`) and observation times prevent older or lower-quality values from overwriting better data
-- The launchd refresh uses the same lock, quality ordering, and observation-time checks, and it preserves Model and Context from the latest JSON immediately before writing
-- `producer` and `producerVersion` identify the output so that unrelated JSON files are not overwritten
-- Logs and output files are checked for regular-file type, owner, permissions, and symlinks
-
-## RunCat JSON Format
-
-The current output format uses `producerVersion=2`. It adds producer identity, data quality, and observation time to the fields consumed by RunCat Neo.
-
-```json
-{
-  "title": "Codex",
-  "symbol": "camera.aperture",
-  "producer": "runcat-codex-usage",
-  "producerVersion": 2,
-  "dataQuality": "app-server",
-  "observedAt": 1700000000.0,
-  "metrics": [
-    {"title": "Model", "formattedValue": "gpt-example"},
-    {"title": "Context", "formattedValue": "25%", "normalizedValue": 0.25},
-    {"title": "7d", "formattedValue": "80%", "normalizedValue": 0.8},
-    {"title": "Reset", "formattedValue": "2026-01-01 00:00 JST"},
-    {"title": "Source", "formattedValue": "app-server"}
-  ],
-  "metricsBarValue": "7d 80%",
-  "lastUpdatedDate": "2026-01-01T00:00:00Z"
-}
-```
-
-## Tests
-
-Run the tests with the normal `python3`, such as a Homebrew Python installation.
-
-```sh
-python3 -m py_compile runcat-account-usage.py runcat-hook.py runcat-refresh.py \
-  test_runcat_usage.py test_runcat_refresh.py
-PYTHONDONTWRITEBYTECODE=1 PYTHONWARNINGS=error::ResourceWarning \
-  python3 -m unittest -v test_runcat_usage.py test_runcat_refresh.py
-```
-
-Also verify with the macOS system Python 3.9. `PYTHONPYCACHEPREFIX` keeps unnecessary cache files outside the workspace.
-
-```sh
-PYTHONPYCACHEPREFIX=/private/tmp/runcat-pycache39 \
-  /usr/bin/python3 -m py_compile \
-  runcat-account-usage.py runcat-hook.py runcat-refresh.py \
-  test_runcat_usage.py test_runcat_refresh.py
-
-PYTHONPYCACHEPREFIX=/private/tmp/runcat-pycache39 \
-PYTHONWARNINGS=error::ResourceWarning \
-  /usr/bin/python3 -m unittest -v test_runcat_usage.py test_runcat_refresh.py
-```
-
-Run the installation-script integration tests as well. Because `verify.sh` inspects the process list, some environments may require permission to run `ps`.
-
-```sh
-/bin/bash -n scripts/install.sh scripts/verify.sh scripts/uninstall.sh \
-  scripts/install-launchd.sh scripts/verify-launchd.sh \
-  scripts/uninstall-launchd.sh tests/test-install-scripts.sh \
-  tests/test-launchd-scripts.sh
-/bin/bash tests/test-install-scripts.sh
-/bin/bash tests/test-launchd-scripts.sh
-```
-
-## Installation and Updates
-
-The workspace is always the source of truth. `install.sh` first runs syntax checks and all Python tests in the workspace. Only after they pass does it update the runtime copies under `$HOME/.codex`.
-
-```sh
-./scripts/install.sh
-```
-
-Existing runtime copies are backed up in this format before an update:
-
-```text
-$HOME/.codex/backups/runcat-codex-usage/YYYYmmdd-HHMMSS/
-```
-
-`runcat-account-usage.py`, `runcat-hook.py`, and `runcat-refresh.py` are installed with mode `0700`. Each file is written through a temporary file in the same directory and then verified against the workspace SHA-256. Re-running the installer with identical content and permissions exits safely. The normal `install.sh` does not register a LaunchAgent or run launchctl commands.
-
-Use `--dry-run` to preview planned changes. Preflight tests and hook verification still run during a dry run.
-
-```sh
-./scripts/install.sh --dry-run
-```
-
-`hooks.json` is never modified automatically. If the following Stop hook is missing, `install.sh` prints this example and exits without modifying the runtime copies.
-
-```json
-{
-  "hooks": {
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.codex/runcat-hook.py",
-            "timeout": 5
-          }
-        ]
-      }
-    ]
-  }
-}
-```
-
-Configure RunCat Neo Custom Metrics to use the default output file at `$HOME/.codex/runcat-usage.json`.
-
-## Runtime Verification
-
-```sh
-./scripts/verify.sh
-```
-
-`verify.sh` performs these read-only checks without displaying credentials or the complete JSON:
-
-- SHA-256 equality between the workspace and runtime copies
-- Mode `0700` on the runtime copies
-- Stop hook command and 5-second timeout
-- RunCat JSON syntax, `producerVersion=2`, quality, display values, and update time
-- No residual app-server, helper, hook, or refresh process
-
-An unregistered LaunchAgent is not an error for the normal `verify.sh`.
-
-## 10-Minute AccountUsage Refresh
-
-After verifying the runtime copies and Stop hook, install the LaunchAgent:
-
-```sh
-./scripts/install-launchd.sh
-```
-
-The generated configuration contains:
-
-- Label: `com.mtkanedigikital.runcat-codex-usage`
-- Location: `$HOME/Library/LaunchAgents/com.mtkanedigikital.runcat-codex-usage.plist`
-- `RunAtLoad=true`
-- `StartInterval=600`
-- Python: `/usr/bin/python3`
-- Refresh script: the absolute path to `$HOME/.codex/runcat-refresh.py`
-- Codex CLI: the absolute path to `codex` detected during installation
-- stdout/stderr: `/dev/null`
-
-The tracked plist template contains no user-specific paths. `install-launchd.sh` fills in the current user's absolute paths, runs `plutil -lint`, installs the plist atomically, runs `launchctl bootstrap` and `launchctl kickstart -k`, and verifies the initial refresh. When re-run, it safely boots out the existing registration before registering it again.
-
-The periodic refresh does not read transcripts or Stop payloads. Only when a valid existing `producerVersion=2` JSON is present does it update 7d, Reset, Source, `lastUpdatedDate`, `metricsBarValue`, and concurrency-control metadata from app-server AccountUsage. It preserves Model and Context from the existing JSON immediately before writing. If the JSON is missing, belongs to another producer, or app-server retrieval fails, it does not create or overwrite the file.
-
-Verify the registration with this read-only command:
-
-```sh
-./scripts/verify-launchd.sh
-```
-
-Preview plist generation and launchctl operations without applying them:
-
-```sh
-./scripts/install-launchd.sh --dry-run
-./scripts/uninstall-launchd.sh --dry-run
-```
-
-To stop and remove only the LaunchAgent while preserving the RunCat JSON, logs, and installed Python files, run:
-
-```sh
-./scripts/uninstall-launchd.sh
-```
-
-## Uninstallation
-
-This backs up and removes only the runtime copies. The workspace, `hooks.json`, RunCat JSON, and logs are preserved.
-
-If the LaunchAgent is registered, run `./scripts/uninstall-launchd.sh` first. The normal `uninstall.sh` does not run launchctl commands automatically; it detects the registration or plist, prints guidance, and stops.
-
-```sh
-./scripts/uninstall.sh
-```
-
-Specify `--purge-data` only when you also want to remove the RunCat JSON, lock, and account helper log.
-
-```sh
-./scripts/uninstall.sh --purge-data
-```
-
-Preview removal with:
-
-```sh
-./scripts/uninstall.sh --dry-run
-./scripts/uninstall.sh --dry-run --purge-data
-```
-
-## Restoring from a Backup
-
-Use the timestamp printed by the scripts to restore the runtime copies. In a normal environment where `CODEX_HOME` is not already set, define it first:
-
-```sh
-CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"
-BACKUP_TIMESTAMP="YYYYmmdd-HHMMSS"
-
-install -m 700 \
-  "$CODEX_HOME/backups/runcat-codex-usage/$BACKUP_TIMESTAMP/runcat-account-usage.py" \
-  "$CODEX_HOME/runcat-account-usage.py"
-install -m 700 \
-  "$CODEX_HOME/backups/runcat-codex-usage/$BACKUP_TIMESTAMP/runcat-hook.py" \
-  "$CODEX_HOME/runcat-hook.py"
-install -m 700 \
-  "$CODEX_HOME/backups/runcat-codex-usage/$BACKUP_TIMESTAMP/runcat-refresh.py" \
-  "$CODEX_HOME/runcat-refresh.py"
-```
-
-To restore JSON or logs from a `--purge-data` backup, copy them back to their original relative locations with `cp -p`. If a script fails, use the backup path it printed and run `./scripts/verify.sh` after restoring.
-
-## Compatibility Notes
-
-The Codex app-server and transcript formats may change in the future. After a Codex CLI update, revalidate the generated schema, the `account/rateLimits/read` response, the Stop hook input, and all tests. If retrieval fails, the implementation preserves the existing valid, higher-quality JSON.
-
-The LaunchAgent runs in the GUI domain of the signed-in user. It may not run at exact 10-minute intervals while the user is signed out or the Mac is asleep. After Codex CLI or app-server format changes, revalidate both the Stop hook and periodic refresh.
-
-## Acknowledgements
-
-This project uses the Custom Metrics feature provided by [RunCat Neo](https://github.com/runcat-dev/RunCatNeo). Thanks to the RunCat Neo developers for providing RunCat Neo and its documented Custom Metrics interface.
-
-RunCat Neo is a separate project distributed under the Apache License 2.0. This repository is an independent, unofficial integration and is not affiliated with, endorsed by, recommended by, or officially supported by the RunCat Neo developers. It is also not an official OpenAI or Codex project.
+RunCat NeoはApache License 2.0の下で提供される別プロジェクトです。このリポジトリは独立した非公式連携であり、RunCat Neo開発者、OpenAI、Codexによるサポート、承認、推奨を示すものではありません。
