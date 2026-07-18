@@ -130,7 +130,7 @@ The LaunchAgent label is `com.mtkanedigikital.runcat-codex-usage`; `RunAtLoad=tr
 ./scripts/configure.sh
 ```
 
-The English-only external UI supports Metrics Bar selection, visibility toggles, Apply, Reset to Defaults, Refresh Now, Open RunCat JSON, and Cancel. The RunCat Neo Custom Metrics schema does not currently define `actions`, `button`, or `url` fields for opening this UI, so there is no in-card Settings button.
+This opens the current English-only external settings UI. The complete dialog flow and verification steps are documented in Settings UI below; it cannot currently be opened from the RunCat Neo card.
 
 ## AccountUsage Selection and Safety
 
@@ -177,7 +177,7 @@ The format remains `producerVersion=2`. The new rows are additive, existing owne
 
 ## Settings
 
-The optional settings file is `$HOME/.codex/runcat-codex-usage-config.json`. If it is absent, broken, unsafe, or contains invalid known values, safe defaults are used. Unknown keys are ignored for forward compatibility. Saves use mode `0600`, a dedicated lock, and atomic replacement.
+The optional settings file is `$HOME/.codex/runcat-codex-usage-config.json`. If it is absent, broken, unsafe, or contains invalid known values, safe defaults are used. Unknown keys are ignored for forward compatibility. Saves use mode `0600`, a dedicated lock, and atomic replacement after checking the file type, symlink status, owner, and permissions.
 
 ```json
 {
@@ -188,19 +188,7 @@ The optional settings file is `$HOME/.codex/runcat-codex-usage-config.json`. If 
 }
 ```
 
-`metricsBar` accepts only `context`, `five_hour`, or `weekly`. The short bar values are `Ctx 54%`, `5h 82%`, and `7d 46%`; automatic switching and language settings are not implemented.
-
-If the selected value is unavailable, fallback order is:
-
-1. selected value
-2. Context
-3. 5h
-4. 7d
-5. omit `metricsBarValue` when none is available
-
-Every fallback retains its `Ctx`, `5h`, or `7d` prefix so its meaning never changes silently. Hidden windows are not eligible until shown again.
-
-The UI saves through `runcat_config.py`, never constructs JSON in shell or AppleScript, and runs one safe refresh after Apply or Reset to Defaults. Cancel makes no change. Open RunCat JSON accepts only an existing user-owned regular file. The UI does not listen on a network port, start HTTP, evaluate user input as shell, or provide arbitrary command execution.
+`metricsBar` accepts only `context`, `five_hour`, or `weekly`, and its default is `context`. There is no language setting and no `language` key. The short bar values are `Ctx 54%`, `5h 82%`, and `7d 46%`.
 
 The same settings can be applied non-interactively:
 
@@ -211,6 +199,178 @@ $HOME/.codex/runcat_config.py set \
   --show-weekly true \
   --show-reset-times true
 ```
+
+## Settings UI
+
+### How to Open the Settings UI
+
+From the repository, run:
+
+```sh
+cd runcat-codex-usage
+./scripts/configure.sh
+```
+
+You can also run the installed launcher directly:
+
+```sh
+$HOME/.codex/runcat-configure
+```
+
+`scripts/configure.sh` prefers the installed launcher when it and the installed Python module are available; otherwise it starts the workspace UI. No Xcode, external Python package, or local web server is required. The UI uses standard macOS AppleScript dialogs, is English-only, and presents several dialogs in sequence rather than one persistent settings window. It cannot currently be opened from an in-card Settings button.
+
+### Available Actions
+
+The main dialog provides `Edit Settings`, `Reset to Defaults`, `Refresh Now`, `Open RunCat JSON`, and `Cancel`. `Edit Settings` provides these controls:
+
+- Metrics Bar: `Context`, `5h Remaining`, or `7d Remaining`
+- visibility: `Show 5-hour window`, `Show weekly window`, and `Show reset times`
+- confirmation: `Apply` or `Cancel`
+
+`Apply` saves through the dedicated Python settings logic and runs one safe refresh. `Cancel` does not save settings. `Reset to Defaults` asks for confirmation, restores the documented defaults, and runs one safe refresh. `Refresh Now` runs one AccountUsage refresh without saving settings. `Open RunCat JSON` opens only an existing, mode-`0600`, user-owned regular file; symlinks and unsafe files are rejected.
+
+Neither shell nor AppleScript constructs the settings JSON. The UI does not listen on an external port, start an HTTP server, evaluate user input as a shell command, or provide arbitrary command execution.
+
+### Editing Settings
+
+1. Run `./scripts/configure.sh`.
+2. Select `Edit Settings`.
+3. Select the value to display in the Metrics Bar.
+4. Select the windows and Reset rows to display.
+5. Select `Apply` in the confirmation dialog.
+6. Confirm the refresh completion message.
+7. Check the RunCat card and Metrics Bar.
+
+On success, the UI shows:
+
+```text
+Settings applied and refresh completed.
+```
+
+If settings were saved but refresh failed, the existing RunCat JSON is preserved and the UI shows:
+
+```text
+Settings were saved, but refresh failed. The existing RunCat JSON was preserved.
+```
+
+If saving itself fails, existing settings and RunCat JSON remain intact and the safe error is:
+
+```text
+RunCat Codex Usage settings failed safely. Existing data was preserved.
+```
+
+Choosing `Cancel` in the Metrics Bar selection, visibility selection, or Apply confirmation writes no settings and runs no refresh.
+
+### Fallback Behavior
+
+If the selected Metrics Bar value is unavailable, the order is:
+
+1. selected value
+2. Context
+3. 5h
+4. 7d
+5. omit `metricsBarValue` when none is available
+
+For example, if `5h Remaining` is selected, the current app-server response has no 5h window, and Context is available, the Metrics Bar shows a value such as `Ctx 34.9%` instead of `5h ---`. The displayed value always keeps the matching `Ctx`, `5h`, or `7d` prefix, so fallback never changes its meaning silently. Hidden windows are not fallback candidates. A valid 7d value remains usable without 5h, and a valid 5h value remains usable without 7d. If an official or account response does not provide a 5h window, its rows are simply omitted; this does not assert that the 5h limit was discontinued.
+
+Unavailable rows are also omitted from the card rather than fabricated.
+
+### Manual Verification
+
+**A. Initial state:** record the current settings without changing them:
+
+```sh
+$HOME/.codex/runcat_config.py show
+```
+
+**B. Context:** in `Edit Settings`, select `Context`, enable all three visibility options, and Apply. Confirm a `Ctx xx%` Metrics Bar value, `Context Used` on the card, and any available 5h or 7d rows.
+
+**C. 7d:** select `7d Remaining` and Apply. If weekly data is available, confirm a `7d xx%` Metrics Bar value.
+
+**D. 5h and fallback:** select `5h Remaining` and Apply. Confirm `5h xx%` when 5h is available; otherwise confirm fallback to Context or another available value with the correct prefix.
+
+**E. Visibility:** turn `Show weekly window` off and confirm the 7d rows disappear. Turn `Show reset times` off and confirm only Reset rows disappear. Re-enable all options afterward.
+
+**F. Cancel:** at the Metrics Bar selection, visibility selection, and Apply confirmation, select `Cancel` in turn. Compare `show` output before and after; settings and RunCat JSON must not change.
+
+**G. Reset to Defaults:** select `Reset to Defaults`, select `Reset to Defaults` again in the confirmation dialog, and verify these settings with `show`:
+
+```json
+{
+  "metricsBar": "context",
+  "showFiveHour": true,
+  "showWeekly": true,
+  "showResetTimes": true
+}
+```
+
+Successful and refresh-failure messages are:
+
+```text
+Defaults restored and refresh completed.
+```
+
+```text
+Defaults were restored, but refresh failed. The existing RunCat JSON was preserved.
+```
+
+**H. Refresh Now:** confirm settings are unchanged and one AccountUsage refresh runs. The messages are:
+
+```text
+Refresh completed.
+```
+
+```text
+Refresh failed. Existing settings and RunCat JSON were not changed.
+```
+
+**I. Open RunCat JSON:** confirm this existing file is a safe, mode-`0600`, user-owned regular file, then select `Open RunCat JSON`:
+
+```text
+$HOME/.codex/runcat-usage.json
+```
+
+It opens in the default application on success. Symlinks, missing files, wrong owners, and unsafe modes are rejected. The messages are:
+
+```text
+RunCat JSON opened.
+```
+
+```text
+RunCat JSON is unavailable or unsafe.
+```
+
+**J. Final verification:** run:
+
+```sh
+./scripts/verify.sh
+./scripts/verify-launchd.sh
+git status --short
+```
+
+Both verification scripts are read-only. `launchd.state=notrunning` is normal while the periodic job is idle; confirm `launchd.lastExitStatus=0`. Runtime JSON updates occur under `$HOME/.codex` and are not Git changes, so `git status --short` is normally empty during ordinary use.
+
+### RunCat Neo-owned Footer Localization
+
+The card footer, including the `Last updated` label and relative time, is rendered and localized by RunCat Neo itself. These strings are not metrics read from this project's JSON. Their language follows the RunCat Neo application language or the macOS per-app language setting and cannot be controlled by this JSON producer. Changing RunCat Neo to English changes the rest of RunCat Neo's localized interface as well. A footer such as the following on a Japanese-configured Mac is expected behavior, not a failure of runcat-codex-usage:
+
+```text
+最終更新日: 10秒前
+```
+
+### Future In-Card Settings Button
+
+**Currently available:** the external UI can be opened with `./scripts/configure.sh` or `$HOME/.codex/runcat-configure` and provides the actions documented above through macOS dialogs.
+
+**Currently unavailable:** an in-card gear button is not implemented. The current Custom Metrics schema has no supported `actions`, `button`, `settingsURL`, project-defined control, or equivalent action field. The card renders only its title, symbol, metrics, progress bars, and footer. It cannot launch this settings UI from RunCat Neo, and the custom URL scheme below is not currently installed or available.
+
+**Future proposal:** a backward-compatible RunCat Neo schema and UI extension could add one optional settings action, displayed as a gear-shaped SF Symbol button, that only opens an allowlisted URL such as:
+
+```text
+runcat-codex-usage://settings
+```
+
+RunCat Neo would open the URL rather than execute an arbitrary shell command. The proposal has no `command` field, and existing JSON without an action would continue to work unchanged. A single settings action is sufficient initially; multiple actions are not required. This proposal requires a future RunCat Neo change and a corresponding safe URL handler, and is not implemented by this repository today.
 
 ## Tests
 
@@ -484,7 +644,7 @@ LaunchAgent Labelは`com.mtkanedigikital.runcat-codex-usage`で、`RunAtLoad=tru
 ./scripts/configure.sh
 ```
 
-英語のみの外部UIで、Metrics Bar選択、表示切替、Apply、Reset to Defaults、Refresh Now、Open RunCat JSON、Cancelを操作できます。現行のRunCat Neo Custom Metrics schemaには、このUIを開く`actions`、`button`、`url` fieldが定義されていないため、カード内Settingsボタンはありません。
+これは現在利用できる英語のみの外部設定UIを開きます。ダイアログの流れと検証手順は、後述の設定UIで説明します。現時点ではRunCat Neoカード内から起動できません。
 
 ## AccountUsageの選択と安全性
 
@@ -531,7 +691,7 @@ bool、非数値、NaN、Infinity、範囲外の`usedPercent`、不正duration�
 
 ## 設定
 
-任意の設定ファイルは`$HOME/.codex/runcat-codex-usage-config.json`です。未作成、破損、危険なファイル、または既知キーの不正値の場合は、安全な初期値を使います。未知キーは将来互換性のため無視します。保存はmode `0600`、専用lock、原子的置換を使います。
+任意の設定ファイルは`$HOME/.codex/runcat-codex-usage-config.json`です。未作成、破損、危険なファイル、または既知キーの不正値の場合は、安全な初期値を使います。未知キーは将来互換性のため無視します。ファイル種別、symlink、所有者、権限を確認したうえで、mode `0600`、専用lock、原子的置換を使って保存します。
 
 ```json
 {
@@ -542,19 +702,7 @@ bool、非数値、NaN、Infinity、範囲外の`usedPercent`、不正duration�
 }
 ```
 
-`metricsBar`は`context`、`five_hour`、`weekly`のみを受け付けます。短い表示は`Ctx 54%`、`5h 82%`、`7d 46%`です。自動切替と言語設定は実装しません。
-
-選択した値が取得できない場合のfallback順は次のとおりです。
-
-1. 選択した値
-2. Context
-3. 5h
-4. 7d
-5. 利用できる値がなければ`metricsBarValue`を省略
-
-fallback後も`Ctx`、`5h`、`7d`のprefixを保ち、意味が無言で変わらないようにします。非表示のwindowは再表示するまfallback対象になりません。
-
-UIは`runcat_config.py`を通じて保存し、shellやAppleScriptでJSONを組み立てません。ApplyまたはReset to Defaults後に安全なrefreshを1回実行します。Cancelは変更しません。Open RunCat JSONは既存のユーザー所有通常ファイルだけを対象にします。外部listen、HTTP起動、ユーザー入力のshell評価、任意コマンド実行は行いません。
+`metricsBar`は`context`、`five_hour`、`weekly`のみを受け付け、初期値は`context`です。言語設定と`language`キーは存在しません。短い表示は`Ctx 54%`、`5h 82%`、`7d 46%`です。
 
 同じ設定を非対話で適用できます。
 
@@ -565,6 +713,178 @@ $HOME/.codex/runcat_config.py set \
   --show-weekly true \
   --show-reset-times true
 ```
+
+## 設定UI
+
+### 設定UIの起動方法
+
+リポジトリから次を実行します。
+
+```sh
+cd runcat-codex-usage
+./scripts/configure.sh
+```
+
+インストール済みランチャーを直接実行することもできます。
+
+```sh
+$HOME/.codex/runcat-configure
+```
+
+`scripts/configure.sh`は、インストール済みランチャーとPython moduleが利用できる場合はそちらを優先し、なければworkspaceのUIを起動します。Xcode、外部Python package、local web serverは不要です。UIはmacOS標準AppleScript dialogを使用する英語のみの画面で、1枚の常駐設定windowではなく複数のdialogを順番に操作します。現時点ではカード内Settingsボタンから起動できません。
+
+### 利用できる操作
+
+メインdialogには`Edit Settings`、`Reset to Defaults`、`Refresh Now`、`Open RunCat JSON`、`Cancel`があります。`Edit Settings`では次を操作できます。
+
+- Metrics Bar: `Context`、`5h Remaining`、`7d Remaining`
+- 表示切替: `Show 5-hour window`、`Show weekly window`、`Show reset times`
+- 確認: `Apply`または`Cancel`
+
+`Apply`は専用Python設定ロジックを通じて保存し、安全なrefreshを1回実行します。`Cancel`は設定を保存しません。`Reset to Defaults`は確認後に文書化された初期値へ戻し、安全なrefreshを1回実行します。`Refresh Now`は設定を保存せず、AccountUsage refreshを1回実行します。`Open RunCat JSON`は、既存のmode `0600`かつ現在ユーザー所有の通常ファイルだけを開き、symlinkや危険なファイルを拒否します。
+
+shellやAppleScriptは設定JSONを組み立てません。外部portのlisten、HTTP server起動、ユーザー入力のshell command評価、任意command実行機能はありません。
+
+### 設定変更の流れ
+
+1. `./scripts/configure.sh`を実行します。
+2. `Edit Settings`を選択します。
+3. Metrics Barへ表示する値を選択します。
+4. 表示するwindowとReset行を選択します。
+5. 確認dialogで`Apply`を選択します。
+6. refresh完了messageを確認します。
+7. RunCatカードとMetrics Barを確認します。
+
+成功時は次を表示します。
+
+```text
+Settings applied and refresh completed.
+```
+
+設定保存後にrefreshが失敗した場合は既存RunCat JSONを保持し、次を表示します。
+
+```text
+Settings were saved, but refresh failed. The existing RunCat JSON was preserved.
+```
+
+設定保存自体が失敗した場合は既存設定とRunCat JSONを壊さず、安全なerrorだけを表示します。
+
+```text
+RunCat Codex Usage settings failed safely. Existing data was preserved.
+```
+
+Metrics Bar選択、表示項目選択、Apply確認の各画面で`Cancel`を選ぶと、設定を書き込まずrefreshも実行しません。
+
+### フォールバック動作
+
+選択したMetrics Bar値が取得できない場合の順序は次のとおりです。
+
+1. 選択した値
+2. Context
+3. 5h
+4. 7d
+5. 利用できる値がなければ`metricsBarValue`を省略
+
+たとえば`5h Remaining`を選択し、現在のapp-server応答に5h windowがなく、Contextが利用可能な場合、Metrics Barは`5h ---`ではなく`Ctx 34.9%`のように表示します。fallback後の値に対応する`Ctx`、`5h`、`7d`prefixを常に表示するため、意味が無言で変わることはありません。非表示windowはfallback対象外です。5hがなくても正常な7dは利用でき、7dがなくても正常な5hは利用できます。公式またはaccount応答が5h windowを返さない場合は5h行を省略しますが、5h制限が廃止されたとは断定しません。
+
+取得できない行はカード上でも捏造せず省略します。
+
+### 手動確認
+
+**A. 初期状態:** 変更せず現在の設定を記録します。
+
+```sh
+$HOME/.codex/runcat_config.py show
+```
+
+**B. Context:** `Edit Settings`で`Context`を選択し、3つの表示optionをすべて有効にしてApplyします。Metrics Barの`Ctx xx%`、カードの`Context Used`、利用可能な5hまたは7d行を確認します。
+
+**C. 7d:** `7d Remaining`を選択してApplyします。週次dataが利用できる場合、Metrics Barの`7d xx%`を確認します。
+
+**D. 5hとfallback:** `5h Remaining`を選択してApplyします。5hが利用できれば`5h xx%`、利用できなければContextなど利用可能な値へのfallbackと正しいprefixを確認します。
+
+**E. 表示切替:** `Show weekly window`をOFFにして7d行が消えることを確認します。`Show reset times`をOFFにしてReset行だけが消えることを確認します。最後にすべて再度有効にします。
+
+**F. Cancel:** Metrics Bar選択、表示項目選択、Apply確認で順番に`Cancel`を選択します。操作前後の`show`出力を比較し、設定とRunCat JSONが変わらないことを確認します。
+
+**G. Reset to Defaults:** `Reset to Defaults`を選択し、確認dialogでも`Reset to Defaults`を選択して、`show`で次を確認します。
+
+```json
+{
+  "metricsBar": "context",
+  "showFiveHour": true,
+  "showWeekly": true,
+  "showResetTimes": true
+}
+```
+
+成功時とrefresh失敗時のmessageは次です。
+
+```text
+Defaults restored and refresh completed.
+```
+
+```text
+Defaults were restored, but refresh failed. The existing RunCat JSON was preserved.
+```
+
+**H. Refresh Now:** 設定が変わらず、AccountUsage refreshが1回実行されることを確認します。messageは次です。
+
+```text
+Refresh completed.
+```
+
+```text
+Refresh failed. Existing settings and RunCat JSON were not changed.
+```
+
+**I. Open RunCat JSON:** 次の既存fileが安全なmode `0600`かつ現在ユーザー所有の通常fileであることを確認し、`Open RunCat JSON`を選択します。
+
+```text
+$HOME/.codex/runcat-usage.json
+```
+
+成功時は既定applicationで開きます。symlink、不在file、所有者不一致、危険なmodeは拒否します。messageは次です。
+
+```text
+RunCat JSON opened.
+```
+
+```text
+RunCat JSON is unavailable or unsafe.
+```
+
+**J. 最終確認:** 次を実行します。
+
+```sh
+./scripts/verify.sh
+./scripts/verify-launchd.sh
+git status --short
+```
+
+両verify scriptはread-onlyです。定期jobの待機中は`launchd.state=notrunning`でも正常であり、`launchd.lastExitStatus=0`を確認します。Runtime JSON更新は`$HOME/.codex`配下で行われ、Git変更ではないため、通常利用中の`git status --short`は空です。
+
+### RunCat Neo本体が所有するフッター表示
+
+カードフッターの`最終更新日`／`Last updated`と相対時刻は、RunCat Neo本体が描画・localizeします。これらは本プロジェクトのJSONから読むmetric文字列ではありません。表示言語はRunCat Neo application languageまたはmacOSのapplication別language設定に従い、本JSON producerから制御できません。RunCat Neoを英語にすると、他のRunCat Neo UIも英語になります。日本語設定のMacで次のように表示されることは、runcat-codex-usageの不具合ではなく正常動作です。
+
+```text
+最終更新日: 10秒前
+```
+
+### 将来のカード内設定ボタン
+
+**現在利用可能:** `./scripts/configure.sh`または`$HOME/.codex/runcat-configure`から外部UIを開き、macOS dialogで上記の操作を利用できます。
+
+**現在利用不可:** カード内gear button（歯車ボタン）は未実装です。現行Custom Metrics schemaには、対応する`actions`、`button`、`settingsURL`、project-defined control、または同等のaction fieldがありません。カードはtitle、symbol、metrics、progress bars、footerだけを描画します。RunCat Neo内から本設定UIを起動できず、後述のcustom URL schemeも現在はinstall・利用できません。
+
+**将来候補:** RunCat Neo側の後方互換なschema／UI拡張により、gear-shaped SF Symbol buttonとして表示する任意の単一settings actionを追加し、次のようなallowlisted URLだけを開く方式が候補です。
+
+```text
+runcat-codex-usage://settings
+```
+
+RunCat Neoは`arbitrary shell command`（任意shell command）を実行せず、URLを開くだけにします。この案に`command` fieldはなく、actionなしの既存JSONは従来どおり動作します。最初は複数actionではなく単一settings actionで十分です。この案には将来のRunCat Neo側変更と対応する安全なURL handlerが必要であり、本リポジトリでは現在未実装です。
 
 ## テスト
 
