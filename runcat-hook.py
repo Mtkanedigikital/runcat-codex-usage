@@ -393,10 +393,32 @@ def account_rate_limit_metrics(usage, source="app-server"):
     return metrics
 
 
+def valid_metric_percentage(metric):
+    """Return a validated formatted percentage, or None for unavailable data."""
+    if not runcat_config.metric_is_available(metric):
+        return None
+    return metric["formattedValue"]
+
+
+def selected_metrics_bar_value(metrics, selected):
+    """Keep the selected metric identity and use N/A when its value is unavailable."""
+    title = runcat_config.METRICS_BAR_TITLES[selected]
+    prefix = runcat_config.METRICS_BAR_PREFIXES[selected]
+    by_title = {
+        metric.get("title"): metric
+        for metric in metrics
+        if isinstance(metric, dict)
+    }
+    formatted = valid_metric_percentage(by_title.get(title))
+    return f"{prefix} {formatted if formatted is not None else 'N/A'}"
+
+
 def apply_settings_to_snapshot(snapshot, settings):
-    """Render a full candidate with current settings and an explicit bar fallback."""
+    """Render visible rows and the configured Metrics Bar identity."""
     rendered = copy.deepcopy(snapshot)
-    settings = runcat_config.sanitize_config(settings)
+    settings = runcat_config.normalize_config_consistency(
+        runcat_config.sanitize_config(settings)
+    )
     metrics = []
     for metric in rendered.get("metrics", []):
         if not isinstance(metric, dict):
@@ -415,21 +437,9 @@ def apply_settings_to_snapshot(snapshot, settings):
         metrics.append(metric)
     rendered["metrics"] = metrics
 
-    by_title = {metric.get("title"): metric for metric in metrics}
-    choices = {
-        "context": ("Context Used", "Ctx"),
-        "five_hour": ("5h Remaining", "5h"),
-        "weekly": ("7d Remaining", "7d"),
-    }
-    fallback_order = [settings["metricsBar"], "context", "five_hour", "weekly"]
-    rendered.pop("metricsBarValue", None)
-    for choice in dict.fromkeys(fallback_order):
-        title, prefix = choices[choice]
-        metric = by_title.get(title)
-        formatted = metric.get("formattedValue") if isinstance(metric, dict) else None
-        if isinstance(formatted, str) and formatted:
-            rendered["metricsBarValue"] = f"{prefix} {formatted}"
-            break
+    rendered["metricsBarValue"] = selected_metrics_bar_value(
+        metrics, settings["metricsBar"]
+    )
     return rendered
 
 

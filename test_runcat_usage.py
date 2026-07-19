@@ -487,22 +487,65 @@ class HookTests(unittest.TestCase):
         self.assertIn("7d Remaining", titles)
         self.assertEqual(rendered["metricsBarValue"], "Ctx 54%")
 
-    def test_metrics_bar_fallback_order_and_omission(self):
-        base = {
-            "metrics": [
-                {"title": "5h Remaining", "formattedValue": "82%"},
-                {"title": "7d Remaining", "formattedValue": "46%"},
-            ]
-        }
-        settings = {
-            "metricsBar": "context", "showFiveHour": True,
+    def test_metrics_bar_unavailable_keeps_selected_identity(self):
+        metrics = [
+            {"title": "Context Used", "formattedValue": "54%", "normalizedValue": 0.54},
+            {"title": "5h Remaining", "formattedValue": "82%", "normalizedValue": 0.82},
+            {"title": "7d Remaining", "formattedValue": "46%", "normalizedValue": 0.46},
+        ]
+        for selected, title, expected in (
+            ("context", "Context Used", "Ctx N/A"),
+            ("five_hour", "5h Remaining", "5h N/A"),
+            ("weekly", "7d Remaining", "7d N/A"),
+        ):
+            settings = {
+                "metricsBar": selected,
+                "showFiveHour": True,
+                "showWeekly": True,
+                "showResetTimes": True,
+            }
+            unavailable = [metric for metric in metrics if metric["title"] != title]
+            rendered = HOOK.apply_settings_to_snapshot({"metrics": unavailable}, settings)
+            with self.subTest(selected=selected):
+                self.assertEqual(rendered["metricsBarValue"], expected)
+
+        five_hour_settings = {
+            "metricsBar": "five_hour", "showFiveHour": True,
             "showWeekly": True, "showResetTimes": True,
         }
-        self.assertEqual(
-            HOOK.apply_settings_to_snapshot(base, settings)["metricsBarValue"], "5h 82%"
+        unavailable = HOOK.apply_settings_to_snapshot(
+            {"metrics": [metrics[0], metrics[2]]}, five_hour_settings
         )
-        empty = HOOK.apply_settings_to_snapshot({"metrics": []}, settings)
-        self.assertNotIn("metricsBarValue", empty)
+        recovered = HOOK.apply_settings_to_snapshot(
+            {"metrics": metrics}, five_hour_settings
+        )
+        self.assertEqual(unavailable["metricsBarValue"], "5h N/A")
+        self.assertEqual(recovered["metricsBarValue"], "5h 82%")
+
+        weekly_settings = dict(five_hour_settings, metricsBar="weekly")
+        unavailable = HOOK.apply_settings_to_snapshot(
+            {"metrics": [metrics[0], metrics[1]]}, weekly_settings
+        )
+        recovered = HOOK.apply_settings_to_snapshot(
+            {"metrics": metrics}, weekly_settings
+        )
+        self.assertEqual(unavailable["metricsBarValue"], "7d N/A")
+        self.assertEqual(recovered["metricsBarValue"], "7d 46%")
+
+    def test_metrics_bar_malformed_selected_value_is_na(self):
+        settings = {
+            "metricsBar": "five_hour", "showFiveHour": True,
+            "showWeekly": True, "showResetTimes": True,
+        }
+        for metric in (
+            {"title": "5h Remaining", "formattedValue": "---", "normalizedValue": 0.82},
+            {"title": "5h Remaining", "formattedValue": "82%", "normalizedValue": float("nan")},
+            {"title": "5h Remaining", "formattedValue": "182%", "normalizedValue": 1.82},
+            {"title": "5h Remaining", "formattedValue": "82%", "normalizedValue": 0.12},
+        ):
+            with self.subTest(metric=metric):
+                rendered = HOOK.apply_settings_to_snapshot({"metrics": [metric]}, settings)
+                self.assertEqual(rendered["metricsBarValue"], "5h N/A")
 
     def test_fifo_transcript_does_not_block(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -70,6 +70,9 @@ class ReadmeTests(unittest.TestCase):
             "Ctx 54%",
             "5h 82%",
             "7d 46%",
+            "Ctx N/A",
+            "5h N/A",
+            "7d N/A",
             "StartInterval=600",
             "com.mtkanedigikital.runcat-codex-usage",
             "--purge-data",
@@ -98,8 +101,9 @@ class ReadmeTests(unittest.TestCase):
             "Context",
             "5h Remaining",
             "7d Remaining",
-            "Show 5-hour window",
-            "Show weekly window",
+            "Visible Metrics",
+            "Show 5h metrics",
+            "Show 7d metrics",
             "Show reset times",
             "Settings applied and refresh completed.",
             "Settings were saved, but refresh failed. The existing RunCat JSON was preserved.",
@@ -119,7 +123,7 @@ class ReadmeTests(unittest.TestCase):
             "### How to Open the Settings UI",
             "### Available Actions",
             "### Editing Settings",
-            "### Fallback Behavior",
+            "### Unavailable Metrics Bar Data",
             "### Manual Verification",
             "### RunCat Neo-owned Footer Localization",
             "### Future In-Card Settings Button",
@@ -129,7 +133,7 @@ class ReadmeTests(unittest.TestCase):
             "### 設定UIの起動方法",
             "### 利用できる操作",
             "### 設定変更の流れ",
-            "### フォールバック動作",
+            "### Metrics Barデータを取得できない場合",
             "### 手動確認",
             "### RunCat Neo本体が所有するフッター表示",
             "### 将来のカード内設定ボタン",
@@ -138,6 +142,139 @@ class ReadmeTests(unittest.TestCase):
             self.assertIn(heading, self.english)
         for heading in japanese_headings:
             self.assertIn(heading, self.japanese)
+
+    def test_checkbox_workflow_and_visible_metrics_choices_are_bilingual(self):
+        common = (
+            "Visible Metrics",
+            "Metrics Bar",
+            "Show 5h metrics",
+            "Show 7d metrics",
+            "Show reset times",
+            "Command-click",
+            "Context",
+            "5h Remaining",
+            "7d Remaining",
+            "`weekly`",
+            "Ctx",
+            "5h",
+            "7d",
+        )
+        for item in common:
+            with self.subTest(item=item):
+                self.assertIn(item, self.english)
+                self.assertIn(item, self.japanese)
+
+        self.assertIn("Visible Metrics uses native checkboxes", self.english)
+        self.assertIn("multiple metric groups", self.english)
+        self.assertIn("opens Visible Metrics directly and then shows Metrics Bar", self.english)
+        self.assertIn("`Context` is always listed", self.english)
+        self.assertIn("listed only when their metric groups are visible", self.english)
+        self.assertIn("internal configuration value `weekly` is retained", self.english)
+        self.assertIn("unavailable and remains selectable", self.english)
+        self.assertIn("unavailable in latest refresh", self.english)
+        self.assertIn("availability unknown until refresh", self.english)
+
+        self.assertIn("Visible Metricsはネイティブのチェックボックス", self.japanese)
+        self.assertIn("複数のmetric group", self.japanese)
+        self.assertIn("Visible Metricsが直接開き、その後にMetrics Bar", self.japanese)
+        self.assertIn("`Context`は常に候補", self.japanese)
+        self.assertIn("対応metric groupが表示中の場合だけ候補", self.japanese)
+        self.assertIn("内部設定値`weekly`は後方互換", self.japanese)
+        self.assertIn("unavailableとして", self.japanese)
+        self.assertIn("unavailable in latest refresh", self.japanese)
+        self.assertIn("availability unknown until refresh", self.japanese)
+
+        forbidden = (
+            "Show weekly window",
+            "weekly window",
+            "Weekly Remaining",
+            "Weekly Reset",
+            "Command-click is required",
+            "Command-clickが必要",
+            "hidden metrics may be selected",
+            "非表示metricも選択可能",
+        )
+        for phrase in forbidden:
+            self.assertNotIn(phrase, README)
+
+    def test_native_main_buttons_and_three_state_availability_are_bilingual(self):
+        common = (
+            "native button",
+            "available",
+            "unavailable",
+            "unknown",
+            "availability unknown until refresh",
+            "1,260",
+            "stale",
+        )
+        for item in common:
+            with self.subTest(item=item):
+                self.assertIn(item, self.english)
+                self.assertIn(item, self.japanese)
+
+        self.assertIn("each action starts with one click", self.english)
+        self.assertIn("opening screen has no selection list and no `Continue` button", self.english)
+        self.assertIn("Click the native `Edit Settings` button once", self.english)
+        self.assertIn("Unknown does not mean unavailable", self.english)
+        self.assertIn("Apply runs a refresh to determine the actual state", self.english)
+        self.assertIn("sleep", self.english)
+
+        self.assertIn("各操作は1クリックで始まり", self.japanese)
+        self.assertIn("起動画面に選択リストや`Continue`ボタンはありません", self.japanese)
+        self.assertIn("native `Edit Settings`ボタンを1回クリック", self.japanese)
+        self.assertIn("unknownはunavailableを意味せず", self.japanese)
+        self.assertIn("Apply後のrefreshで実際の状態を判定", self.japanese)
+        self.assertIn("スリープ", self.japanese)
+
+        forbidden = (
+            "unavailable in current snapshot",
+            "起動画面で`Continue`",
+            "opening screen and then select `Continue`",
+        )
+        for phrase in forbidden:
+            self.assertNotIn(phrase, README)
+
+    def test_unavailable_metrics_bar_data_is_bilingual(self):
+        common = (
+            "Ctx N/A",
+            "5h N/A",
+            "7d N/A",
+            '"metricsBar": "five_hour"',
+            '"showFiveHour": true',
+            "5h Remaining — unavailable in latest refresh",
+            "7d Remaining — availability unknown until refresh",
+            "Show 7d metrics",
+            "Visible Metrics",
+            "Metrics Bar",
+            "Apply",
+        )
+        for item in common:
+            with self.subTest(item=item):
+                self.assertIn(item, self.english)
+                self.assertIn(item, self.japanese)
+
+        self.assertIn("never switches to another metric", self.english)
+        self.assertIn("automatically returns to `5h xx%`", self.english)
+        self.assertIn("Visibility, pre-Apply availability, and runtime availability are separate", self.english)
+        self.assertIn("inconsistent stored selection is safely normalized to Context", self.english)
+        self.assertIn("Unavailable 5h or 7d rows are still omitted", self.english)
+
+        self.assertIn("別metricへ切り替えません", self.japanese)
+        self.assertIn("`5h xx%`へ自動的に戻ります", self.japanese)
+        self.assertIn("非表示、Apply前availability、runtime unavailableは別", self.japanese)
+        self.assertIn("矛盾選択は安全にContextへ正規化", self.japanese)
+        self.assertIn("カード上で捏造せず、引き続き省略", self.japanese)
+
+        forbidden = (
+            "5h ---",
+            "7d ---",
+            "confirm fallback to Context",
+            "Contextなど表示中かつ利用可能な値へのfallback",
+            "1. selected value\n2. Context",
+            "1. 選択した値\n2. Context",
+        )
+        for phrase in forbidden:
+            self.assertNotIn(phrase, README)
 
     def test_footer_localization_ownership_is_explicit(self):
         for section in (self.english, self.japanese):

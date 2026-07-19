@@ -141,7 +141,9 @@ schema = "legacy-compatible" if any(metric.get("title") in legacy_titles for met
 bar = document.get("metricsBarValue")
 if bar is not None and (
         not isinstance(bar, str)
-        or re.fullmatch(r"(?:(?:Ctx|5h|7d) )?\d+(?:\.\d+)?%", bar) is None
+        or re.fullmatch(
+            r"(?:(?:(?:Ctx|5h|7d) )?\d+(?:\.\d+)?%|(?:Ctx|5h|7d) N/A)", bar
+        ) is None
 ):
     raise SystemExit(1)
 try:

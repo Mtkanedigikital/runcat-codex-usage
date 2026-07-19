@@ -8,7 +8,7 @@ This project provides a macOS Stop hook and periodic launchd refresh that displa
 
 This is an independent, unofficial project. It is not affiliated with, endorsed by, or officially supported by OpenAI, Codex, RunCat Neo, or the RunCat Neo developers. It has been tested with Codex CLI `v0.144.5`, but internal app-server or transcript changes may break it. Use it at your own risk.
 
-This is not a replacement for the [official Codex sample](https://github.com/runcat-dev/RunCatNeo/tree/main/docs/samples/codex). It is an unofficial extended integration that adds weekly remaining capacity, reset times, background refresh, a configuration UI, and operational safety controls.
+This is not a replacement for the [official Codex sample](https://github.com/runcat-dev/RunCatNeo/tree/main/docs/samples/codex). It is an unofficial extended integration that adds 7d remaining capacity, reset times, background refresh, a configuration UI, and operational safety controls.
 
 The default card shows every available row:
 
@@ -17,7 +17,7 @@ The default card shows every available row:
 - `5h Remaining`: remaining capacity in the Codex approximately five-hour window
 - `5h Reset`: five-hour reset time in JST
 - `7d Remaining`: remaining capacity in the Codex approximately seven-day window
-- `7d Reset`: weekly reset time in JST
+- `7d Reset`: 7d reset time in JST
 - `Source`: `app-server` or `transcript fallback`
 
 Both 5h and 7d values are remaining capacity, not consumed usage. Unavailable values are omitted instead of being fabricated.
@@ -188,7 +188,7 @@ The optional settings file is `$HOME/.codex/runcat-codex-usage-config.json`. If 
 }
 ```
 
-`metricsBar` accepts only `context`, `five_hour`, or `weekly`, and its default is `context`. There is no language setting and no `language` key. The short bar values are `Ctx 54%`, `5h 82%`, and `7d 46%`.
+`metricsBar` accepts only `context`, `five_hour`, or `weekly`, and its default is `context`. The internal configuration value `weekly` is retained for backward compatibility and represents the 7d metric. There is no language setting and no `language` key. Available values use `Ctx 54%`, `5h 82%`, or `7d 46%`; unavailable selected data uses `Ctx N/A`, `5h N/A`, or `7d N/A` without changing the setting.
 
 The same settings can be applied non-interactively:
 
@@ -217,15 +217,19 @@ You can also run the installed launcher directly:
 $HOME/.codex/runcat-configure
 ```
 
-`scripts/configure.sh` prefers the installed launcher when it and the installed Python module are available; otherwise it starts the workspace UI. No Xcode, external Python package, or local web server is required. The UI uses standard macOS AppleScript dialogs, is English-only, and presents several dialogs in sequence rather than one persistent settings window. It cannot currently be opened from an in-card Settings button.
+`scripts/configure.sh` prefers the installed launcher when it and the installed Python module are available; otherwise it starts the workspace UI. No Xcode, external Python package, or local web server is required. The UI uses standard macOS AppKit and AppleScript dialogs, is English-only, and presents several dialogs in sequence rather than one persistent settings window. Its opening screen uses native buttons, so each action starts with one click and no `Continue` step. It cannot currently be opened from an in-card Settings button.
 
 ### Available Actions
 
-The main dialog provides `Edit Settings`, `Reset to Defaults`, `Refresh Now`, `Open RunCat JSON`, and `Cancel`. `Edit Settings` provides these controls:
+The opening screen provides native buttons for `Edit Settings`, `Reset to Defaults`, `Refresh Now`, `Open RunCat JSON`, and `Cancel`. Each action starts with one click; the opening screen has no selection list and no `Continue` button. `Edit Settings` opens Visible Metrics directly and then shows Metrics Bar:
 
-- Metrics Bar: `Context`, `5h Remaining`, or `7d Remaining`
-- visibility: `Show 5-hour window`, `Show weekly window`, and `Show reset times`
+- Visible Metrics: native checkboxes for `Show 5h metrics`, `Show 7d metrics`, and `Show reset times`
+- Metrics Bar: `Context` is always listed; `5h Remaining` and `7d Remaining` are listed only when their metric groups are visible
 - confirmation: `Apply` or `Cancel`
+
+Visible Metrics uses native checkboxes. You can enable multiple metric groups at the same time; Command-click is not required, and each checked state is visually explicit. Reset times are shown only for enabled 5h or 7d metrics.
+
+Metrics Bar availability has three UI states: available, unavailable, and unknown. The UI reads only a safe, owned RunCat snapshot and treats it as fresh for at most 1,260 seconds (`2 * StartInterval + 60`). A valid metric in a fresh snapshot is available. A metric that was enabled in the saved settings but is absent from a fresh snapshot is unavailable and remains selectable, for example, `5h Remaining — unavailable in latest refresh`. A stale snapshot, a metric that was previously hidden, or a missing, malformed, foreign, future-dated, or unsafe snapshot is unknown and is labeled, for example, `7d Remaining — availability unknown until refresh`. Unknown does not mean unavailable; Apply runs a refresh to determine the actual state. The UI never starts app-server merely to populate this list.
 
 `Apply` saves through the dedicated Python settings logic and runs one safe refresh. `Cancel` does not save settings. `Reset to Defaults` asks for confirmation, restores the documented defaults, and runs one safe refresh. `Refresh Now` runs one AccountUsage refresh without saving settings. `Open RunCat JSON` opens only an existing, mode-`0600`, user-owned regular file; symlinks and unsafe files are rejected.
 
@@ -234,10 +238,10 @@ Neither shell nor AppleScript constructs the settings JSON. The UI does not list
 ### Editing Settings
 
 1. Run `./scripts/configure.sh`.
-2. Select `Edit Settings`.
-3. Select the value to display in the Metrics Bar.
-4. Select the windows and Reset rows to display.
-5. Select `Apply` in the confirmation dialog.
+2. Click the native `Edit Settings` button once; Visible Metrics opens directly.
+3. In Visible Metrics, select the metric groups and Reset rows to display, then select `Continue`.
+4. Select the Metrics Bar value from the candidates allowed by those visible groups. A recent explicit failure is labeled unavailable; stale or previously hidden data is labeled `availability unknown until refresh`.
+5. Select `Apply` in the confirmation dialog. For unavailable data, the dialog explains the exact `N/A` value. For unknown data, it explains that availability will be checked by the refresh after Apply.
 6. Confirm the refresh completion message.
 7. Check the RunCat card and Metrics Bar.
 
@@ -259,21 +263,30 @@ If saving itself fails, existing settings and RunCat JSON remain intact and the 
 RunCat Codex Usage settings failed safely. Existing data was preserved.
 ```
 
-Choosing `Cancel` in the Metrics Bar selection, visibility selection, or Apply confirmation writes no settings and runs no refresh.
+Choosing the opening-screen `Cancel` button, or `Cancel` in Visible Metrics, Metrics Bar, the Apply confirmation, or the Reset confirmation, writes no settings and runs no refresh. With the periodic LaunchAgent paused during a manual comparison, config and RunCat JSON contents and modification times remain unchanged.
 
-### Fallback Behavior
+### Unavailable Metrics Bar Data
 
-If the selected Metrics Bar value is unavailable, the order is:
+The configured Metrics Bar identity is stable. It never switches to another metric merely because runtime data is unavailable:
 
-1. selected value
-2. Context
-3. 5h
-4. 7d
-5. omit `metricsBarValue` when none is available
+- available selected data: the selected prefix and percentage, such as `Ctx 34.9%`, `5h 82%`, or `7d 58%`
+- unavailable or malformed selected data: `Ctx N/A`, `5h N/A`, or `7d N/A`
+- data available again: the same saved selection automatically returns to its percentage display on a later hook or background refresh
 
-For example, if `5h Remaining` is selected, the current app-server response has no 5h window, and Context is available, the Metrics Bar shows a value such as `Ctx 34.9%` instead of `5h ---`. The displayed value always keeps the matching `Ctx`, `5h`, or `7d` prefix, so fallback never changes its meaning silently. Hidden windows are not fallback candidates. A valid 7d value remains usable without 5h, and a valid 5h value remains usable without 7d. If an official or account response does not provide a 5h window, its rows are simply omitted; this does not assert that the 5h limit was discontinued.
+For example, this is a valid configuration even when the current snapshot has no 5h window:
 
-Unavailable rows are also omitted from the card rather than fabricated.
+```json
+{
+  "metricsBar": "five_hour",
+  "showFiveHour": true
+}
+```
+
+It shows `5h N/A` while 5h data is unavailable and automatically returns to `5h xx%` when that data becomes available. The setting remains `five_hour`; Context or 7d data does not replace it.
+
+Visibility, pre-Apply availability, and runtime availability are separate. With `Show 5h metrics` off, 5h is hidden and cannot be selected; an inconsistent stored selection is safely normalized to Context, and an inconsistent CLI update is rejected. If 5h was enabled in the saved settings and a fresh refresh explicitly lacks it, the UI marks it `unavailable in latest refresh`; selecting it produces `5h N/A` until data returns. If 5h was previously hidden, the snapshot is older than 1,260 seconds, or the snapshot cannot be safely trusted, the UI marks it `availability unknown until refresh` and does not predict `N/A`. Apply then refreshes and produces either `5h xx%` or `5h N/A`. The same rules apply to 7d. Context is always a configuration candidate and uses `Ctx N/A` only when a runtime refresh cannot produce valid Context data.
+
+Unavailable 5h or 7d rows are still omitted from the card rather than fabricated. An invalid Reset omits only its Reset row. If an official or account response does not provide a 5h window, this does not assert that the 5h limit was discontinued.
 
 ### Manual Verification
 
@@ -283,17 +296,19 @@ Unavailable rows are also omitted from the card rather than fabricated.
 $HOME/.codex/runcat_config.py show
 ```
 
-**B. Context:** in `Edit Settings`, select `Context`, enable all three visibility options, and Apply. Confirm a `Ctx xx%` Metrics Bar value, `Context Used` on the card, and any available 5h or 7d rows.
+**B. Context:** in `Edit Settings`, enable all three Visible Metrics checkboxes, select `Context`, and Apply. Confirm a `Ctx xx%` Metrics Bar value, `Context Used` on the card, and any available 5h or 7d rows.
 
-**C. 7d:** select `7d Remaining` and Apply. If weekly data is available, confirm a `7d xx%` Metrics Bar value.
+**C. 7d:** enable `Show 7d metrics`, select `7d Remaining`, and Apply. If 7d data is available, confirm a `7d xx%` Metrics Bar value.
 
-**D. 5h and fallback:** select `5h Remaining` and Apply. Confirm `5h xx%` when 5h is available; otherwise confirm fallback to Context or another available value with the correct prefix.
+**D. Availability states:** with 5h enabled in the saved settings and absent from a fresh snapshot, confirm `5h Remaining — unavailable in latest refresh`, select it, confirm the Apply warning mentions `5h N/A`, and Apply. Confirm `5h N/A` rather than another metric. Then hide 7d and generate a snapshot, reopen the UI, enable 7d, and confirm `7d Remaining — availability unknown until refresh`; the Apply message must say `Current status: Unknown until refresh` without predicting `7d N/A`. After Apply, confirm either `7d xx%` or `7d N/A` from the new refresh. When unavailable data later returns, confirm automatic recovery to its percentage without changing settings.
 
-**E. Visibility:** turn `Show weekly window` off and confirm the 7d rows disappear. Turn `Show reset times` off and confirm only Reset rows disappear. Re-enable all options afterward.
+**E. Visibility and candidates:** turn `Show 5h metrics` off and leave `Show 7d metrics` on; confirm Metrics Bar offers only `Context` and `7d Remaining`. Enable both groups and confirm all three candidates. Disable both groups and confirm only `Context`. Turn `Show reset times` off and confirm only Reset rows disappear. Re-enable all options afterward.
 
-**F. Cancel:** at the Metrics Bar selection, visibility selection, and Apply confirmation, select `Cancel` in turn. Compare `show` output before and after; settings and RunCat JSON must not change.
+**F. Hidden current selection:** select `7d Remaining`, reopen the UI, turn `Show 7d metrics` off, and confirm that 7d is absent from Metrics Bar and `Context` is the default. Apply and confirm `metricsBar` is `context`; repeat for 5h.
 
-**G. Reset to Defaults:** select `Reset to Defaults`, select `Reset to Defaults` again in the confirmation dialog, and verify these settings with `show`:
+**G. Cancel:** in Visible Metrics, Metrics Bar, and the Apply confirmation, select `Cancel` in turn. Compare `show` output and file modification times before and after; settings and RunCat JSON must not change, and no refresh runs.
+
+**H. Reset to Defaults:** select `Reset to Defaults`, select `Reset to Defaults` again in the confirmation dialog, and verify these settings with `show`:
 
 ```json
 {
@@ -314,7 +329,7 @@ Defaults restored and refresh completed.
 Defaults were restored, but refresh failed. The existing RunCat JSON was preserved.
 ```
 
-**H. Refresh Now:** confirm settings are unchanged and one AccountUsage refresh runs. The messages are:
+**I. Refresh Now:** confirm settings are unchanged and one AccountUsage refresh runs. The messages are:
 
 ```text
 Refresh completed.
@@ -324,7 +339,7 @@ Refresh completed.
 Refresh failed. Existing settings and RunCat JSON were not changed.
 ```
 
-**I. Open RunCat JSON:** confirm this existing file is a safe, mode-`0600`, user-owned regular file, then select `Open RunCat JSON`:
+**J. Open RunCat JSON:** confirm this existing file is a safe, mode-`0600`, user-owned regular file, then select `Open RunCat JSON`:
 
 ```text
 $HOME/.codex/runcat-usage.json
@@ -340,7 +355,7 @@ RunCat JSON opened.
 RunCat JSON is unavailable or unsafe.
 ```
 
-**J. Final verification:** run:
+**K. Final verification:** run:
 
 ```sh
 ./scripts/verify.sh
@@ -522,7 +537,7 @@ RunCat Neo is a separate project distributed under the Apache License 2.0. This 
 
 これは独立した非公式プロジェクトです。OpenAI、Codex、RunCat Neo、RunCat Neo開発者との提携、承認、公式サポートはありません。Codex CLI `v0.144.5`で動作確認していますが、app-serverやトランスクリプトの内部変更により動作しなくなる可能性があります。利用は自己責任でお願いします。
 
-これは[公式Codexサンプル](https://github.com/runcat-dev/RunCatNeo/tree/main/docs/samples/codex)の置換ではなく、weekly remaining（週次残量）、reset time（リセット時刻）、background refresh（バックグラウンド更新）、configuration UI（設定UI）、operational safety（運用上の安全対策）を追加するunofficial extended integrationです。
+これは[公式Codexサンプル](https://github.com/runcat-dev/RunCatNeo/tree/main/docs/samples/codex)の置換ではなく、7d remaining（7日間残量）、reset time（リセット時刻）、background refresh（バックグラウンド更新）、configuration UI（設定UI）、operational safety（運用上の安全対策）を追加するunofficial extended integrationです。
 
 初期設定のカードは、取得できた次の行を表示します。
 
@@ -702,7 +717,7 @@ bool、非数値、NaN、Infinity、範囲外の`usedPercent`、不正duration�
 }
 ```
 
-`metricsBar`は`context`、`five_hour`、`weekly`のみを受け付け、初期値は`context`です。言語設定と`language`キーは存在しません。短い表示は`Ctx 54%`、`5h 82%`、`7d 46%`です。
+`metricsBar`は`context`、`five_hour`、`weekly`のみを受け付け、初期値は`context`です。内部設定値`weekly`は後方互換のため維持し、7d metricを表します。言語設定と`language`キーは存在しません。取得可能な値は`Ctx 54%`、`5h 82%`、`7d 46%`、選択値を取得できない場合は設定を変えずに`Ctx N/A`、`5h N/A`、`7d N/A`と表示します。
 
 同じ設定を非対話で適用できます。
 
@@ -731,15 +746,19 @@ cd runcat-codex-usage
 $HOME/.codex/runcat-configure
 ```
 
-`scripts/configure.sh`は、インストール済みランチャーとPython moduleが利用できる場合はそちらを優先し、なければworkspaceのUIを起動します。Xcode、外部Python package、local web serverは不要です。UIはmacOS標準AppleScript dialogを使用する英語のみの画面で、1枚の常駐設定windowではなく複数のdialogを順番に操作します。現時点ではカード内Settingsボタンから起動できません。
+`scripts/configure.sh`は、インストール済みランチャーとPython moduleが利用できる場合はそちらを優先し、なければworkspaceのUIを起動します。Xcode、外部Python package、local web serverは不要です。UIはmacOS標準AppKitとAppleScript dialogを使用する英語のみの画面で、1枚の常駐設定windowではなく複数のdialogを順番に操作します。起動直後はnative button画面で、各操作を1クリックで開始でき、`Continue`操作はありません。現時点ではカード内Settingsボタンから起動できません。
 
 ### 利用できる操作
 
-メインdialogには`Edit Settings`、`Reset to Defaults`、`Refresh Now`、`Open RunCat JSON`、`Cancel`があります。`Edit Settings`では次を操作できます。
+起動画面には`Edit Settings`、`Reset to Defaults`、`Refresh Now`、`Open RunCat JSON`、`Cancel`のnative buttonがあります。各操作は1クリックで始まり、起動画面に選択リストや`Continue`ボタンはありません。`Edit Settings`を押すとVisible Metricsが直接開き、その後にMetrics Barを操作します。
 
-- Metrics Bar: `Context`、`5h Remaining`、`7d Remaining`
-- 表示切替: `Show 5-hour window`、`Show weekly window`、`Show reset times`
+- Visible Metrics: `Show 5h metrics`、`Show 7d metrics`、`Show reset times`のnative checkbox
+- Metrics Bar: `Context`は常に候補で、`5h Remaining`と`7d Remaining`は対応metric groupが表示中の場合だけ候補
 - 確認: `Apply`または`Cancel`
+
+Visible Metricsはネイティブのチェックボックスを使用します。複数のmetric groupを同時に有効化でき、Command-clickは不要で、各チェック状態を明確に確認できます。Reset timeは有効な5hまたは7d metricにだけ表示します。
+
+Metrics BarのApply前availabilityはavailable、unavailable、unknownの3状態です。UIは安全で所有済みのRunCat snapshotだけを読み、最大1,260秒（`2 * StartInterval + 60`）までfreshとして扱います。fresh snapshotに有効なmetricがあればavailable、保存済み設定で表示対象だったmetricがfresh snapshotに無ければunavailableとして、たとえば`5h Remaining — unavailable in latest refresh`と表示します。stale snapshot、直前まで非表示だったmetric、未作成・破損・foreign・未来時刻・危険なsnapshotはunknownとして、たとえば`7d Remaining — availability unknown until refresh`と表示します。unknownはunavailableを意味せず、Apply後のrefreshで実際の状態を判定します。候補表示だけのためにapp-serverを起動しません。
 
 `Apply`は専用Python設定ロジックを通じて保存し、安全なrefreshを1回実行します。`Cancel`は設定を保存しません。`Reset to Defaults`は確認後に文書化された初期値へ戻し、安全なrefreshを1回実行します。`Refresh Now`は設定を保存せず、AccountUsage refreshを1回実行します。`Open RunCat JSON`は、既存のmode `0600`かつ現在ユーザー所有の通常ファイルだけを開き、symlinkや危険なファイルを拒否します。
 
@@ -748,10 +767,10 @@ shellやAppleScriptは設定JSONを組み立てません。外部portのlisten�
 ### 設定変更の流れ
 
 1. `./scripts/configure.sh`を実行します。
-2. `Edit Settings`を選択します。
-3. Metrics Barへ表示する値を選択します。
-4. 表示するwindowとReset行を選択します。
-5. 確認dialogで`Apply`を選択します。
+2. native `Edit Settings`ボタンを1回クリックすると、Visible Metricsが直接開きます。
+3. Visible Metricsで表示するmetric groupとReset行を選び、`Continue`を選択します。
+4. 表示中groupに応じた候補からMetrics Bar値を選択します。freshな明示的取得不能はunavailable、staleまたは直前まで非表示だったdataは`availability unknown until refresh`と表示します。
+5. 確認dialogで`Apply`を選択します。unavailableなら正確な`N/A`値を説明し、unknownならApply後refreshで判定することを説明します。
 6. refresh完了messageを確認します。
 7. RunCatカードとMetrics Barを確認します。
 
@@ -773,21 +792,30 @@ Settings were saved, but refresh failed. The existing RunCat JSON was preserved.
 RunCat Codex Usage settings failed safely. Existing data was preserved.
 ```
 
-Metrics Bar選択、表示項目選択、Apply確認の各画面で`Cancel`を選ぶと、設定を書き込まずrefreshも実行しません。
+起動画面の`Cancel`ボタン、またはVisible Metrics、Metrics Bar、Apply確認、Reset確認の`Cancel`を選ぶと、設定を書き込まずrefreshも実行しません。手動比較時に定期LaunchAgentを一時停止すれば、configとRunCat JSONの内容・mtimeも不変です。
 
-### フォールバック動作
+### Metrics Barデータを取得できない場合
 
-選択したMetrics Bar値が取得できない場合の順序は次のとおりです。
+設定したMetrics Barの種類は維持します。runtime dataを取得できないだけで別metricへ切り替えません。
 
-1. 選択した値
-2. Context
-3. 5h
-4. 7d
-5. 利用できる値がなければ`metricsBarValue`を省略
+- 選択dataを取得可能: `Ctx 34.9%`、`5h 82%`、`7d 58%`のように選択prefixとpercentageを表示
+- 選択dataが取得不能または不正: `Ctx N/A`、`5h N/A`、`7d N/A`
+- dataが復活: 保存した選択のまま、後続hookまたはbackground refreshでpercentage表示へ自動回復
 
-たとえば`5h Remaining`を選択し、現在のapp-server応答に5h windowがなく、Contextが利用可能な場合、Metrics Barは`5h ---`ではなく`Ctx 34.9%`のように表示します。fallback後の値に対応する`Ctx`、`5h`、`7d`prefixを常に表示するため、意味が無言で変わることはありません。非表示windowはfallback対象外です。5hがなくても正常な7dは利用でき、7dがなくても正常な5hは利用できます。公式またはaccount応答が5h windowを返さない場合は5h行を省略しますが、5h制限が廃止されたとは断定しません。
+たとえば、現在snapshotに5h windowがなくても次は有効な設定です。
 
-取得できない行はカード上でも捏造せず省略します。
+```json
+{
+  "metricsBar": "five_hour",
+  "showFiveHour": true
+}
+```
+
+5h dataを取得できない間は`5h N/A`と表示し、dataが復活すると`5h xx%`へ自動的に戻ります。設定値は`five_hour`のままで、Contextや7dに置き換えません。
+
+非表示、Apply前availability、runtime unavailableは別です。`Show 5h metrics`がOFFなら5hは非表示で選択できず、保存済みの矛盾選択は安全にContextへ正規化し、CLIの矛盾更新は拒否します。保存済み設定で5hが表示対象であり、freshな最新refreshに5hが無ければ`unavailable in latest refresh`と表示し、選択時はdata復活まで`5h N/A`を使います。直前まで非表示、snapshotが1,260秒より古い、または安全に信頼できない場合は`availability unknown until refresh`と表示し、`N/A`を断定しません。Apply後refreshで`5h xx%`または`5h N/A`になります。7dにも同じ規則を適用します。Contextは常に設定候補で、runtime refreshが有効なContext dataを生成できない場合だけ`Ctx N/A`を使います。
+
+取得できない5hまたは7d行はカード上で捏造せず、引き続き省略します。Resetだけが不正ならそのReset行だけを省略します。公式またはaccount応答が5h windowを返さなくても、5h制限が廃止されたとは断定しません。
 
 ### 手動確認
 
@@ -797,17 +825,19 @@ Metrics Bar選択、表示項目選択、Apply確認の各画面で`Cancel`を�
 $HOME/.codex/runcat_config.py show
 ```
 
-**B. Context:** `Edit Settings`で`Context`を選択し、3つの表示optionをすべて有効にしてApplyします。Metrics Barの`Ctx xx%`、カードの`Context Used`、利用可能な5hまたは7d行を確認します。
+**B. Context:** `Edit Settings`で3つのVisible Metrics checkboxをすべて有効にし、`Context`を選択してApplyします。Metrics Barの`Ctx xx%`、カードの`Context Used`、利用可能な5hまたは7d行を確認します。
 
-**C. 7d:** `7d Remaining`を選択してApplyします。週次dataが利用できる場合、Metrics Barの`7d xx%`を確認します。
+**C. 7d:** `Show 7d metrics`を有効にし、`7d Remaining`を選択してApplyします。7d dataが利用できる場合、Metrics Barの`7d xx%`を確認します。
 
-**D. 5hとfallback:** `5h Remaining`を選択してApplyします。5hが利用できれば`5h xx%`、利用できなければContextなど利用可能な値へのfallbackと正しいprefixを確認します。
+**D. availabilityの3状態:** 保存済み設定で5hを表示対象にしたfresh snapshotに5hが無い場合、`5h Remaining — unavailable in latest refresh`を確認し、Apply警告が`5h N/A`に言及することを確認してApplyします。別metricではなく`5h N/A`になることを確認します。次に7dを非表示にしてsnapshotを生成し、UIを開き直して7dを有効にし、`7d Remaining — availability unknown until refresh`を確認します。Apply確認は`Current status: Unknown until refresh`と表示し、`7d N/A`を断定してはいけません。Apply後の新しいrefreshに応じて`7d xx%`または`7d N/A`になることを確認します。data復活後は設定変更なしでpercentageへ自動回復することも確認します。
 
-**E. 表示切替:** `Show weekly window`をOFFにして7d行が消えることを確認します。`Show reset times`をOFFにしてReset行だけが消えることを確認します。最後にすべて再度有効にします。
+**E. 表示切替と候補:** `Show 5h metrics`をOFF、`Show 7d metrics`をONにし、Metrics Bar候補が`Context`と`7d Remaining`だけであることを確認します。両groupをONにして3候補、両groupをOFFにして`Context`だけになることを確認します。`Show reset times`をOFFにしてReset行だけが消えることを確認し、最後にすべて再度有効にします。
 
-**F. Cancel:** Metrics Bar選択、表示項目選択、Apply確認で順番に`Cancel`を選択します。操作前後の`show`出力を比較し、設定とRunCat JSONが変わらないことを確認します。
+**F. 現在選択値の非表示:** `7d Remaining`を選択し、UIを開き直して`Show 7d metrics`をOFFにします。Metrics Barから7dが消え、`Context`がdefaultになることを確認します。Apply後に`metricsBar`が`context`であることを確認し、5hでも繰り返します。
 
-**G. Reset to Defaults:** `Reset to Defaults`を選択し、確認dialogでも`Reset to Defaults`を選択して、`show`で次を確認します。
+**G. Cancel:** Visible Metrics、Metrics Bar、Apply確認で順番に`Cancel`を選択します。操作前後の`show`出力とfile mtimeを比較し、設定とRunCat JSONが変わらず、refreshが実行されないことを確認します。
+
+**H. Reset to Defaults:** `Reset to Defaults`を選択し、確認dialogでも`Reset to Defaults`を選択して、`show`で次を確認します。
 
 ```json
 {
@@ -828,7 +858,7 @@ Defaults restored and refresh completed.
 Defaults were restored, but refresh failed. The existing RunCat JSON was preserved.
 ```
 
-**H. Refresh Now:** 設定が変わらず、AccountUsage refreshが1回実行されることを確認します。messageは次です。
+**I. Refresh Now:** 設定が変わらず、AccountUsage refreshが1回実行されることを確認します。messageは次です。
 
 ```text
 Refresh completed.
@@ -838,7 +868,7 @@ Refresh completed.
 Refresh failed. Existing settings and RunCat JSON were not changed.
 ```
 
-**I. Open RunCat JSON:** 次の既存fileが安全なmode `0600`かつ現在ユーザー所有の通常fileであることを確認し、`Open RunCat JSON`を選択します。
+**J. Open RunCat JSON:** 次の既存fileが安全なmode `0600`かつ現在ユーザー所有の通常fileであることを確認し、`Open RunCat JSON`を選択します。
 
 ```text
 $HOME/.codex/runcat-usage.json
@@ -854,7 +884,7 @@ RunCat JSON opened.
 RunCat JSON is unavailable or unsafe.
 ```
 
-**J. 最終確認:** 次を実行します。
+**K. 最終確認:** 次を実行します。
 
 ```sh
 ./scripts/verify.sh
