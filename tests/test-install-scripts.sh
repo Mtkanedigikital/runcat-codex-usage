@@ -170,6 +170,7 @@ cp -- "$ROOT_DIR/README.md" "$FAIL_ROOT/README.md"
 cp -- "$ROOT_DIR/CONTRIBUTING.md" "$FAIL_ROOT/CONTRIBUTING.md"
 cp -- "$ROOT_DIR/SECURITY.md" "$FAIL_ROOT/SECURITY.md"
 cp -- "$ROOT_DIR/LICENSE" "$FAIL_ROOT/LICENSE"
+cp -- "$ROOT_DIR/VERSION" "$FAIL_ROOT/VERSION"
 cat >"$FAIL_ROOT/test_runcat_usage.py" <<'PY'
 import unittest
 

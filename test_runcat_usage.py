@@ -443,6 +443,40 @@ class HookTests(unittest.TestCase):
         self.assertEqual(context["title"], "Context Used")
         self.assertEqual(context["normalizedValue"], 0.54)
 
+    def test_reset_times_follow_system_timezone_and_dst(self):
+        original_tz = os.environ.get("TZ")
+
+        def rendered_reset(timestamp, timezone_value):
+            os.environ["TZ"] = timezone_value
+            time.tzset()
+            usage = usage_payload()
+            usage["five_hour"]["resets_at"] = timestamp
+            metrics = HOOK.account_rate_limit_metrics(usage)
+            by_title = {metric["title"]: metric for metric in metrics}
+            return by_title["5h Reset"]["formattedValue"]
+
+        try:
+            utc_value = rendered_reset(1_900_000_000, "UTC0")
+            winter_value = rendered_reset(
+                1_893_456_000,
+                "PST8PDT,M3.2.0,M11.1.0",
+            )
+            summer_value = rendered_reset(
+                1_900_000_000,
+                "PST8PDT,M3.2.0,M11.1.0",
+            )
+
+            self.assertTrue(utc_value.endswith(" UTC"), utc_value)
+            self.assertTrue(winter_value.endswith(" PST"), winter_value)
+            self.assertTrue(summer_value.endswith(" PDT"), summer_value)
+            self.assertNotEqual(utc_value, summer_value)
+        finally:
+            if original_tz is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = original_tz
+            time.tzset()
+
     def test_missing_window_or_reset_omits_only_that_row(self):
         usage = usage_payload()
         usage.pop("five_hour")

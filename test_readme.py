@@ -8,6 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 README = (ROOT / "README.md").read_text(encoding="utf-8")
+VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
 
 
 def fenced_blocks(text, language):
@@ -28,6 +29,35 @@ class ReadmeTests(unittest.TestCase):
         cls.japanese_start = README.index("# 日本語\n")
         cls.english = README[cls.english_start:cls.japanese_start]
         cls.japanese = README[cls.japanese_start:]
+
+    def test_release_version_and_tested_environment_are_bilingual(self):
+        self.assertRegex(VERSION, r"^\d+\.\d+\.\d+$")
+
+        common = (
+            "MacBook Pro",
+            "Apple M3 Pro",
+            "18 GB",
+            "arm64",
+            "macOS Tahoe 26.5.2",
+            "Codex CLI",
+            "0.144.5",
+            "RunCat Neo",
+            "1.0 (1.0.3)",
+            VERSION,
+        )
+        for item in common:
+            with self.subTest(item=item):
+                self.assertIn(item, self.english)
+                self.assertIn(item, self.japanese)
+
+        self.assertIn("## Tested Environment", self.english)
+        self.assertIn("## 動作確認環境", self.japanese)
+        self.assertIn("not a pinned requirement", self.english)
+        self.assertIn("固定要件ではなく", self.japanese)
+        self.assertIn("macOS system timezone", self.english)
+        self.assertIn("macOSシステムタイムゾーン", self.japanese)
+        self.assertIn("output JSON compatibility generation", self.english)
+        self.assertIn("出力JSONの互換性世代", self.japanese)
 
     def test_english_is_first_and_navigation_order_is_fixed(self):
         self.assertLess(self.english_start, self.japanese_start)

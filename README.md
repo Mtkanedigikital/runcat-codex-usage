@@ -6,7 +6,7 @@ English | [日本語](#日本語)
 
 This project provides a macOS Stop hook and periodic launchd refresh that display Codex CLI usage information in RunCat Neo. The Stop hook updates all available fields after a Codex response; the optional LaunchAgent refreshes AccountUsage every 10 minutes while Codex is idle.
 
-This is an independent, unofficial project. It is not affiliated with, endorsed by, or officially supported by OpenAI, Codex, RunCat Neo, or the RunCat Neo developers. It has been tested with Codex CLI `v0.144.5`, but internal app-server or transcript changes may break it. Use it at your own risk.
+This is an independent, unofficial project. It is not affiliated with, endorsed by, or officially supported by OpenAI, Codex, RunCat Neo, or the RunCat Neo developers. This integration depends on Codex CLI app-server and transcript behavior that may change between releases. Use it at your own risk.
 
 This is not a replacement for the [official Codex sample](https://github.com/runcat-dev/RunCatNeo/tree/main/docs/samples/codex). It is an unofficial extended integration that adds 7d remaining capacity, reset times, background refresh, a configuration UI, and operational safety controls.
 
@@ -15,9 +15,9 @@ The default card shows every available row:
 - `Model`: model name from the Codex Stop hook input
 - `Context Used`: context usage calculated from the final transcript `token_count`; it may not exactly match `/status`
 - `5h Remaining`: remaining capacity in the Codex approximately five-hour window
-- `5h Reset`: five-hour reset time in JST
+- `5h Reset`: five-hour reset time in the macOS system timezone
 - `7d Remaining`: remaining capacity in the Codex approximately seven-day window
-- `7d Reset`: 7d reset time in JST
+- `7d Reset`: 7d reset time in the macOS system timezone
 - `Source`: `app-server` or `transcript fallback`
 
 Both 5h and 7d values are remaining capacity, not consumed usage. Unavailable values are omitted instead of being fabricated.
@@ -27,6 +27,7 @@ Both 5h and 7d values are remaining capacity, not consumed usage. Unavailable va
 - [MIT License](LICENSE)
 - [Contributing Guide](CONTRIBUTING.md)
 - [Security Policy](SECURITY.md)
+- [Release version](VERSION)
 
 ## File Layout
 
@@ -35,6 +36,7 @@ Both 5h and 7d values are remaining capacity, not consumed usage. Unavailable va
 - `runcat-configure`: installed launcher for the external settings UI
 - `runcat-hook.py`: reads the Stop hook input and transcript, then safely updates RunCat JSON
 - `runcat-refresh.py`: periodically refreshes AccountUsage while preserving the latest Model and Context
+- `VERSION`: single source of truth for the RunCat Codex Usage release version
 - `scripts/configure.sh`: launches the installed or workspace settings UI
 - `scripts/install.sh`: tests, backs up, atomically installs, and verifies runtime files
 - `scripts/verify.sh`: read-only verification of runtime copies, settings, hooks, RunCat JSON, and residual processes
@@ -51,11 +53,33 @@ The repository workspace is the source of truth. Files under `$HOME/.codex` are 
 
 - macOS
 - Python 3.9 or later
-- Codex CLI, already signed in
+- Codex CLI, installed and signed in
 - RunCat Neo
 - Git
 
 Only the Python standard library and built-in macOS tools are used. Xcode, third-party Python packages, and a local web server are not required.
+
+## Tested Environment
+
+The initial `1.0.0` release was validated in the following environment:
+
+| Component | Tested environment |
+|---|---|
+| Hardware | MacBook Pro (14-inch, Nov 2023) |
+| Chip | Apple M3 Pro |
+| Memory | 18 GB |
+| Architecture | arm64 |
+| macOS | macOS Tahoe 26.5.2 |
+| System language | Japanese |
+| System timezone | Asia/Tokyo during initial validation |
+| Python | 3.13.7 and Apple system Python 3.9.6 |
+| Codex CLI | 0.144.5 |
+| RunCat Neo | 1.0 (1.0.3) |
+| RunCat Codex Usage | 1.0.0 |
+
+Codex CLI 0.144.5 is the version used for initial validation. It is not a pinned requirement; a compatible installed and signed-in Codex CLI is required. Other compatible environment combinations may work but have not necessarily been validated together.
+
+Reset times are rendered using the current macOS system timezone, including daylight-saving changes.
 
 ## Quick Installation
 
@@ -151,7 +175,9 @@ The implementation also preserves:
 
 ## RunCat JSON Format
 
-The format remains `producerVersion=2`. The new rows are additive, existing owned version 2 snapshots migrate safely on the next hook or refresh, and foreign JSON is still rejected; no version increase is required.
+The format remains `producerVersion=2`. This is the output JSON compatibility generation, not the RunCat Codex Usage release version. The project release version is stored in `VERSION` and is currently `1.0.0`. The new rows are additive, existing owned version 2 snapshots migrate safely on the next hook or refresh, and foreign JSON is still rejected; no compatibility-version increase is required.
+
+Reset strings use the current macOS system timezone. The example below assumes that the system timezone is UTC.
 
 ```json
 {
@@ -165,9 +191,9 @@ The format remains `producerVersion=2`. The new rows are additive, existing owne
     {"title": "Model", "formattedValue": "gpt-example"},
     {"title": "Context Used", "formattedValue": "54%", "normalizedValue": 0.54},
     {"title": "5h Remaining", "formattedValue": "82%", "normalizedValue": 0.82},
-    {"title": "5h Reset", "formattedValue": "20:15 JST"},
+    {"title": "5h Reset", "formattedValue": "20:15 UTC"},
     {"title": "7d Remaining", "formattedValue": "46%", "normalizedValue": 0.46},
-    {"title": "7d Reset", "formattedValue": "Jul 23 14:37 JST"},
+    {"title": "7d Reset", "formattedValue": "Jul 23 14:37 UTC"},
     {"title": "Source", "formattedValue": "app-server"}
   ],
   "metricsBarValue": "Ctx 54%",
@@ -535,7 +561,7 @@ RunCat Neo is a separate project distributed under the Apache License 2.0. This 
 
 このプロジェクトは、Codex CLIの利用状況をRunCat Neoに表示するmacOS向けStopフックとlaunchd定期更新を提供します。StopフックはCodexの応答後に取得できる全項目を更新し、任意のLaunchAgentはCodex未操作中も10分ごとにAccountUsageを更新します。
 
-これは独立した非公式プロジェクトです。OpenAI、Codex、RunCat Neo、RunCat Neo開発者との提携、承認、公式サポートはありません。Codex CLI `v0.144.5`で動作確認していますが、app-serverやトランスクリプトの内部変更により動作しなくなる可能性があります。利用は自己責任でお願いします。
+これは独立した非公式プロジェクトです。OpenAI、Codex、RunCat Neo、RunCat Neo開発者との提携、承認、公式サポートはありません。この連携はCodex CLIのapp-serverおよびトランスクリプトの動作に依存しており、Codex CLIの更新によって動作しなくなる可能性があります。利用は自己責任でお願いします。
 
 これは[公式Codexサンプル](https://github.com/runcat-dev/RunCatNeo/tree/main/docs/samples/codex)の置換ではなく、7d remaining（7日間残量）、reset time（リセット時刻）、background refresh（バックグラウンド更新）、configuration UI（設定UI）、operational safety（運用上の安全対策）を追加するunofficial extended integrationです。
 
@@ -544,9 +570,9 @@ RunCat Neo is a separate project distributed under the Apache License 2.0. This 
 - `Model`: Codex Stopフック入力のモデル名
 - `Context Used`: トランスクリプト最後の`token_count`から算出するコンテキスト使用率。`/status`と完全に一致しない場合があります
 - `5h Remaining`: Codexの約5時間枠の残量
-- `5h Reset`: 5時間枠のリセット時刻（JST）
+- `5h Reset`: macOSのシステムタイムゾーンで表示する5時間枠のリセット時刻
 - `7d Remaining`: Codexの約7日間枠の残量
-- `7d Reset`: 週次枠のリセット時刻（JST）
+- `7d Reset`: macOSのシステムタイムゾーンで表示する週次枠のリセット時刻
 - `Source`: `app-server`または`transcript fallback`
 
 5hと7dはどちらも使用済み率ではなく残量です。取得できない値は虚偽の値を表示せず、行自体を省略します。
@@ -556,6 +582,7 @@ RunCat Neo is a separate project distributed under the Apache License 2.0. This 
 - [MIT License](LICENSE)
 - [Contributing Guide](CONTRIBUTING.md)
 - [Security Policy](SECURITY.md)
+- [リリースバージョン](VERSION)
 
 ## ファイル構成
 
@@ -564,6 +591,7 @@ RunCat Neo is a separate project distributed under the Apache License 2.0. This 
 - `runcat-configure`: 外部設定UIのインストール済みランチャー
 - `runcat-hook.py`: Stopフック入力とトランスクリプトを読み、RunCat JSONを安全に更新
 - `runcat-refresh.py`: 最新のModelとContextを保持してAccountUsageを定期更新
+- `VERSION`: RunCat Codex Usageのリリースバージョンを管理する唯一の正本
 - `scripts/configure.sh`: インストール済みまたはworkspaceの設定UIを起動
 - `scripts/install.sh`: テスト、バックアップ、原子的配置、検証
 - `scripts/verify.sh`: 実行コピー、設定、hooks、RunCat JSON、残存プロセスのread-only検証
@@ -580,11 +608,33 @@ RunCat Neo is a separate project distributed under the Apache License 2.0. This 
 
 - macOS
 - Python 3.9以降
-- ログイン済みCodex CLI
+- インストール済み・ログイン済みのCodex CLI
 - RunCat Neo
 - Git
 
 Python標準ライブラリとmacOS標準ツールだけを使用します。Xcode、外部Pythonパッケージ、ローカルWebサーバーは不要です。
+
+## 動作確認環境
+
+初回リリース`1.0.0`は、次の環境で動作確認しました。
+
+| 項目 | 動作確認環境 |
+|---|---|
+| ハードウェア | MacBook Pro 14インチ、2023年11月モデル |
+| チップ | Apple M3 Pro |
+| メモリ | 18 GB |
+| アーキテクチャ | arm64 |
+| macOS | macOS Tahoe 26.5.2 |
+| システム言語 | 日本語 |
+| システムタイムゾーン | 初期検証時はAsia/Tokyo |
+| Python | 3.13.7およびAppleシステムPython 3.9.6 |
+| Codex CLI | 0.144.5 |
+| RunCat Neo | 1.0 (1.0.3) |
+| RunCat Codex Usage | 1.0.0 |
+
+Codex CLI 0.144.5は初期動作確認に使用したバージョンです。0.144.5への固定要件ではなく、互換性のあるインストール済み・ログイン済みのCodex CLIが必要です。これ以外の互換環境でも動作する可能性がありますが、すべての組み合わせを検証したものではありません。
+
+リセット時刻は、夏時間の変更を含め、現在のmacOSシステムタイムゾーンを使用して表示します。
 
 ## 最短インストール
 
@@ -680,7 +730,9 @@ bool、非数値、NaN、Infinity、範囲外の`usedPercent`、不正duration�
 
 ## RunCat JSON形式
 
-形式は`producerVersion=2`のままです。新しい行は追加的で、既存の所有済みversion 2 snapshotは次のhookまたはrefreshで安全に移行でき、foreign JSONは引き続き拒否するため、version増加は不要です。
+形式は`producerVersion=2`のままです。これはRunCat Codex Usage本体のリリースバージョンではなく、出力JSONの互換性世代です。本体のリリースバージョンは`VERSION`で管理し、現在は`1.0.0`です。新しい行は追加的で、既存の所有済みversion 2 snapshotは次のhookまたはrefreshで安全に移行でき、foreign JSONは引き続き拒否するため、互換性番号の増加は不要です。
+
+Reset文字列には現在のmacOSシステムタイムゾーンを使用します。次の例はシステムタイムゾーンをUTCにした場合です。
 
 ```json
 {
@@ -694,9 +746,9 @@ bool、非数値、NaN、Infinity、範囲外の`usedPercent`、不正duration�
     {"title": "Model", "formattedValue": "gpt-example"},
     {"title": "Context Used", "formattedValue": "54%", "normalizedValue": 0.54},
     {"title": "5h Remaining", "formattedValue": "82%", "normalizedValue": 0.82},
-    {"title": "5h Reset", "formattedValue": "20:15 JST"},
+    {"title": "5h Reset", "formattedValue": "20:15 UTC"},
     {"title": "7d Remaining", "formattedValue": "46%", "normalizedValue": 0.46},
-    {"title": "7d Reset", "formattedValue": "Jul 23 14:37 JST"},
+    {"title": "7d Reset", "formattedValue": "Jul 23 14:37 UTC"},
     {"title": "Source", "formattedValue": "app-server"}
   ],
   "metricsBarValue": "Ctx 54%",

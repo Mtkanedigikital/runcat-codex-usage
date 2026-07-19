@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 import runcat_config
@@ -36,7 +36,6 @@ LOCK_POLL_SECONDS = 0.01
 MAX_HOOK_INPUT_BYTES = 1024 * 1024
 MAX_HELPER_OUTPUT_BYTES = 64 * 1024
 MAX_TRANSCRIPT_BYTES = 2 * 1024 * 1024
-JST = timezone(timedelta(hours=9), name="JST")
 QUALITY_RANK = {"no-data": 1, "transcript-fallback": 2, "app-server": 3}
 FIVE_HOUR_MINUTES = 300
 FIVE_HOUR_TOLERANCE_MINUTES = 30
@@ -369,8 +368,8 @@ def read_account_usage(account_timeout, helper_path, deadline):
 def account_rate_limit_metrics(usage, source="app-server"):
     metrics = []
     periods = (
-        ("five_hour", "5h Remaining", "5h Reset", "%H:%M JST"),
-        ("weekly", "7d Remaining", "7d Reset", "%b %d %H:%M JST"),
+        ("five_hour", "5h Remaining", "5h Reset", "%H:%M %Z"),
+        ("weekly", "7d Remaining", "7d Reset", "%b %d %H:%M %Z"),
     )
     for key, metric_title, reset_title, reset_format in periods:
         window = usage.get(key)
@@ -383,7 +382,7 @@ def account_rate_limit_metrics(usage, source="app-server"):
         resets_at = window.get("resets_at")
         if not isinstance(resets_at, bool) and isinstance(resets_at, (int, float)):
             try:
-                reset = datetime.fromtimestamp(resets_at, timezone.utc).astimezone(JST)
+                reset = datetime.fromtimestamp(resets_at, timezone.utc).astimezone()
             except (OSError, OverflowError, ValueError):
                 reset = None
             if reset is not None:
